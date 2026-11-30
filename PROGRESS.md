@@ -123,3 +123,41 @@
 - Git 提交：3971290 `Set up uv environment with CUDA torch`（与 `pyproject.toml`、`.python-version`、`uv.lock` 同属一次原子提交）
 - 阻塞/风险：无。`.venv/` 与缓存已被 `.gitignore` 覆盖。
 - 下一项：P1b 数据模块、配置解析、CLI 骨架与数据隔离单元测试。
+
+## P1b — 数据模块、配置、CLI 与数据隔离测试
+
+- 状态：DONE
+- 修改文件：
+  - 新增 `stfpm/__init__.py`、`stfpm/constants.py`、`stfpm/data.py`、`stfpm/config.py`
+  - 新增 `configs/stfpm.yaml`
+  - 新增 `scripts/__init__.py`、`scripts/check_data.py`
+  - 新增 `tests/test_data.py`、`tests/test_config.py`、`tests/test_cli.py`
+- 执行命令：
+  ```bash
+  uv run python -m pytest tests/ -q
+  uv run python check_metrics.py
+  uv run python -m scripts.check_data --data-root dataset1 --split train --category bottle
+  uv run python -m scripts.check_data --data-root dataset1 --split train --all
+  ```
+- 实际输出与产物：
+  - `pytest`：**48 passed**（数据 24、配置 20、CLI 4）。测试全部用 `tmp_path` 构造，不读真实数据。
+  - `check_metrics.py` 仍 8/8 OK（课程评分器未改动）。
+  - `check_data --category bottle`：`n_train_good=209`，`sizes={'900x900': 209}`，`tensor=[3, 320, 320]`。
+  - `check_data --all`：15 类全部 `[OK]`，逐类数量与课程手册一致（合计 3629）；原尺寸
+    1024×1024 / 1000×1000 / 900×900 / 840×840 / 800×800 / 700×700 均按原值报告；
+    grid/screw 灰度图读出后张量为 `[3, 320, 320]`。
+- 检查结果（对应 AGENTS.md §10）：
+  - 数据隔离：训练集只枚举 `train/good`；fixture 中放置 `test/`、`bad_decoy/`、另一类别、非 PNG 文件、越界符号链接，前两者不被读取，后三者报错。
+  - 数据身份：不同缺陷目录同名 `000.png` 各自对应独立 mask；正常图 mask 为全零且 `mask_path=None`；缺 mask、孤立 mask、尺寸不符、未知 sample_id 均报错。
+  - 原尺寸：非方形 `(7,9)`/`(6,8)` 正确保留 `(H,W)`；灰度图转 3 通道。
+  - mask 取值：bool / 0-1 / 0-255 归一为同一 bool 数组；2、51、128、200 等中间灰度被拒；浮点 dtype 被拒。
+  - 预处理后端：固定像素回归测试证明 PIL 双线性结果复现、且与 torch 双线性不一致（PIL `[[31,56],[106,131]]` vs torch `[[20,50],[110,140]]`）。
+  - 配置：`layer_weights`/`gaussian_sigma`/未知字段报错；训练哈希不含 `eval`/`ablation`，消融哈希含推理规则且逐消融不同；override 先合并后校验与哈希；`effective()` 写出 AdamW 的 `eps=1e-8/amsgrad=False/maximize=False`、CosineAnnealingLR 的 `T_max=epochs/eta_min=min_lr`。
+- 配置变更及理由：`configs/stfpm.yaml` 按 AGENTS.md §4.2 建立；`ablation` 写成列表，包含必做消融
+  `single_scale_inference`（bottle/carpet/screw，仅 `layer2` 推理，复用基线 checkpoint）。
+- 依赖变更：无（P1a 已批准的依赖足够）。
+- Git 提交：8cb03bd `Add data module, config validation and training-data check CLI`（与本记录同属一次原子提交）
+- 阻塞/风险：
+  - `MVTecEvalDataset` 已实现但尚未接入正式评测门禁（P3）；`drop_last` 丢弃样本数、子进程评测等留待 P3。
+  - 配置中 `eval.batch_size=8`、`train.batch_size=16` 仍是待 P4 实测锁定的值。
+- 下一项：P2 网络、损失、异常图模块与对应单元测试（CPU 可验证部分）。
