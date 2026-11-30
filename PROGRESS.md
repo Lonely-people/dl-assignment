@@ -120,7 +120,7 @@
     `layer2` **(2,128,40,40)**、`layer3` **(2,256,20,20)**，与 AGENTS.md §3.1 一致。
 - 检查结果：环境可重建（`pyproject.toml` + `uv.lock`），未升级驱动/系统 CUDA，未使用 `pip install`。
 - 配置变更及理由：无。
-- Git 提交：3971290 `Set up uv environment with CUDA torch`（与 `pyproject.toml`、`.python-version`、`uv.lock` 同属一次原子提交）
+- Git 提交：`git log --grep "Set up uv environment with CUDA torch"`（与 `pyproject.toml`、`.python-version`、`uv.lock` 同属一次原子提交；不硬编码哈希，避免后续 amend 失效）
 - 阻塞/风险：无。`.venv/` 与缓存已被 `.gitignore` 覆盖。
 - 下一项：P1b 数据模块、配置解析、CLI 骨架与数据隔离单元测试。
 
@@ -156,8 +156,53 @@
 - 配置变更及理由：`configs/stfpm.yaml` 按 AGENTS.md §4.2 建立；`ablation` 写成列表，包含必做消融
   `single_scale_inference`（bottle/carpet/screw，仅 `layer2` 推理，复用基线 checkpoint）。
 - 依赖变更：无（P1a 已批准的依赖足够）。
-- Git 提交：8cb03bd `Add data module, config validation and training-data check CLI`（与本记录同属一次原子提交）
+- Git 提交：`git log --grep "Add data module, config validation"`（与本记录同属一次原子提交；不硬编码哈希，避免后续 amend 失效）
 - 阻塞/风险：
   - `MVTecEvalDataset` 已实现但尚未接入正式评测门禁（P3）；`drop_last` 丢弃样本数、子进程评测等留待 P3。
   - 配置中 `eval.batch_size=8`、`train.batch_size=16` 仍是待 P4 实测锁定的值。
 - 下一项：P2 网络、损失、异常图模块与对应单元测试（CPU 可验证部分）。
+
+## P1c — 评审修复（数据隔离、评测 collate、配置边界、PROGRESS 哈希）
+
+- 状态：DONE（待学生复核后合入 main）
+- 修改文件：`stfpm/data.py`、`stfpm/config.py`、`scripts/check_data.py`、
+  `tests/test_data.py`、`tests/test_config.py`、`tests/test_cli.py`、`PROGRESS.md`
+- 执行命令：
+  ```bash
+  uv run python -m pytest tests/ -q
+  uv run python -m scripts.check_data --data-root /home/nyans/Desktop/dl-assignment/dataset1 --category grid
+  uv run python -m scripts.check_data --data-root /home/nyans/Desktop/dl-assignment/dataset1 --all
+  ```
+- 实际输出与产物：
+  - `pytest`：**67 passed**（数据 35、配置 27、CLI 5；较 P1b 新增 19 项回归测试）。
+  - `check_data --category grid`：`image_modes={'L': 264}`，`tensor=[3, 320, 320]`。
+  - `check_data --all`：15 类全部 `[OK]`，exit code 0。
+- 修复项（对应评审意见）：
+  1. **PROGRESS 哈希**：P1a/P1b 的 `3971290`/`8cb03bd` 来自 amend 前的悬空提交，已改为按主题
+     `git log --grep` 检索，不在提交内部硬编码未定稿哈希。
+  2. **评测 DataLoader**：新增 `collate_eval_batch`，图像 `torch.stack`、metadata 保留为
+     `list[EvalMetadata]`；新增 DataLoader batch=2 测试。默认 collate 的 `TypeError` 不再出现。
+  3. **目录级软链接隔离**：新增 `_expect_resolved`，类别目录、`train`、`train/good`、`test`、
+     各缺陷目录、单个图像/mask 文件都必须解析到约定位置；只允许数据根目录本身是软链接。
+     新增 5 项测试（train/good、train、category、test 软链接 + root 本身为软链接可用）。
+  4. **ground_truth 结构**：只允许 test 中存在同名缺陷目录的子目录；拒绝 `good/`、
+     非 `*_mask.png` 文件、嵌套子目录、无对应 test 目录的 mask；新增 4 项测试。
+  5. **消融层测试**：新增 `test_ablation_layer_must_be_a_trained_layer`（model.layers 少
+     layer3 时触发“不在训练层”分支）。
+  6. **配置边界**：
+     - `apply_overrides` 先为消融条目补齐 `fusion`/`reuse_baseline_checkpoint` 默认值，
+       省略字段时 `ablation.0.fusion=mean` 可用。
+     - `experiment.seed` 限制为 `[0, 2**32)`；`train.min_lr <= train.learning_rate`。
+     - 跨层融合只接受 `product`/`mean`，移除未定义的 `max`。
+     - 列表下标校验改为 ASCII 数字，非 ASCII 数字抛 `ConfigError`。
+     - `Config` 内部递归冻结（`MappingProxyType` + tuple），属性返回深拷贝；
+       `effective()` 返回独立副本。新增不可变性测试。
+  7. **其余建议**：`load_mask` 要求单通道（`1`/`L`），拒绝 RGBA 等会被截断的模式；
+     `check_data` 报告原始 `image_modes`；新增 `--all` 的 CLI 测试。
+- 配置变更及理由：无配置文件改动；`eval.fusion` 可选值收紧为 `product|mean`。
+- 依赖变更：无。
+- Git 提交：`git log --grep "Harden data isolation and config validation"`（先在 worktree 分支完成，经学生复核后合入 main；不硬编码哈希）
+- 阻塞/风险：
+  - 评审提到的 `psutil` 尚未加入；P3 内存压测如需它，会先按 §0.2 单独申请依赖审批。
+  - `eval.max` 若将来确需跨层 max 融合，应先在 EXPERIMENT_PLAN 登记再扩展配置。
+- 下一项：学生复核本 worktree 的改动 → 合入 main → P2 模型/损失/异常图。

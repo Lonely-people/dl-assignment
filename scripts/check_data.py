@@ -17,7 +17,7 @@ from collections import Counter
 from pathlib import Path
 
 from stfpm.constants import CATEGORIES
-from stfpm.data import DataError, MVTecTrainDataset, image_orig_hw
+from stfpm.data import DataError, MVTecTrainDataset, image_mode, image_orig_hw
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG = REPO_ROOT / "configs" / "stfpm.yaml"
@@ -60,14 +60,14 @@ def check_category(root: str, category: str, image_size: tuple[int, int]) -> dic
     modes: Counter = Counter()
     for path in dataset.paths:
         sizes[image_orig_hw(path)] += 1
-        modes[path.suffix.lower()] += 1
+        modes[image_mode(path)] += 1
     first = dataset[0]
     expected_hw = f"[3, {image_size[0]}, {image_size[1]}]"
     return {
         "category": category,
         "n_train_good": len(dataset),
         "orig_sizes": {f"{h}x{w}": count for (h, w), count in sorted(sizes.items())},
-        "file_types": dict(modes),
+        "image_modes": dict(modes),
         "sample_tensor_shape": list(first.shape),
         "expected_tensor_shape": expected_hw,
         "tensor_ok": list(first.shape) == [3, image_size[0], image_size[1]],

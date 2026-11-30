@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any, Mapping
 
 import yaml
@@ -72,6 +73,10 @@ _ABLATION_KEYS = {
     "reuse_baseline_checkpoint",
 }
 
+# 跨层融合方式；论文只定义乘积，平均用于预登记的零训练消融。
+# “取 max” 在方案中指空间维度的图像分数，不是跨层融合。
+_FUSIONS = ("product", "mean")
+
 # 明确禁止、已从方案中移除的字段：出现即报错并给出原因。
 _REMOVED_FIELDS = {
     "layer_weights": "基线三层权重固定为 1.0，不支持可学习或手工层权重。",
@@ -115,6 +120,32 @@ def _require_number(value: Any, where: str, *, positive: bool = False) -> float:
     return float(value)
 
 
+def _freeze(value: Any) -> Any:
+    """递归冻结：dict -> MappingProxyType，list -> tuple。"""
+    if isinstance(value, dict):
+        return MappingProxyType({key: _freeze(item) for key, item in value.items()})
+    if isinstance(value, (list, tuple)):
+        return tuple(_freeze(item) for item in value)
+    return value
+
+
+def _thaw(value: Any) -> Any:
+    """递归解冻：Mapping -> dict，tuple -> list，返回可写入的独立副本。"""
+    if isinstance(value, Mapping):
+        return {key: _thaw(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_thaw(item) for item in value]
+    return value
+
+
+def _with_defaults(entry: Mapping[str, Any]) -> dict[str, Any]:
+    """在应用 override 前补齐消融的可选字段，使 ``ablation.0.fusion=...`` 可用。"""
+    filled = dict(entry)
+    filled.setdefault("fusion", "product")
+    filled.setdefault("reuse_baseline_checkpoint", True)
+    return filled
+
+
 def _require_layer_list(value: Any, where: str) -> list[str]:
     if not isinstance(value, list) or not value:
         raise ConfigError(f"{where} 必须是非空层名列表，收到 {value!r}")
@@ -130,9 +161,12 @@ def _validate_experiment(section: dict[str, Any]) -> dict[str, Any]:
     name = section["name"]
     if not isinstance(name, str) or not name or not all(c.isalnum() or c in "_-" for c in name):
         raise ConfigError(f"experiment.name 只能含字母、数字、`_`、`-`，收到 {name!r}")
-    if not _is_int(section["seed"]):
-        raise ConfigError(f"experiment.seed 必须是整数，收到 {section['seed']!r}")
-    return {"name": name, "seed": section["seed"]}
+    seed = section["seed"]
+    if not _is_int(seed) or not 0 <= seed < 2**32:
+        raise ConfigError(
+            f"experiment.seed 必须是 [0, 2**32) 内的整数（供 numpy/torch 使用），收到 {seed!r}"
+        )
+    return {"name": name, "seed": seed}
 
 
 def _validate_data(section: dict[str, Any]) -> dict[str, Any]:
@@ -207,16 +241,23 @@ def _validate_train(section: dict[str, Any]) -> dict[str, Any]:
         raise ConfigError(f"train.save_every 必须是正整数，收到 {save_every!r}")
     if not isinstance(section["amp"], bool):
         raise ConfigError("train.amp 必须是布尔值。")
+    learning_rate = _require_number(section["learning_rate"], "train.learning_rate", positive=True)
+    min_lr = _require_number(section["min_lr"], "train.min_lr")
+    if min_lr > learning_rate:
+        raise ConfigError(
+            f"train.min_lr ({min_lr}) 不能大于 train.learning_rate ({learning_rate})；"
+            "否则余弦退火会反向升高学习率"
+        )
     return {
         "epochs": epochs,
         "batch_size": batch_size,
         "drop_last": section["drop_last"],
         "optimizer": section["optimizer"],
-        "learning_rate": _require_number(section["learning_rate"], "train.learning_rate", positive=True),
+        "learning_rate": learning_rate,
         "weight_decay": _require_number(section["weight_decay"], "train.weight_decay"),
         "betas": [float(betas[0]), float(betas[1])],
         "scheduler": section["scheduler"],
-        "min_lr": _require_number(section["min_lr"], "train.min_lr"),
+        "min_lr": min_lr,
         "amp": section["amp"],
         "num_workers": num_workers,
         "checkpoint_rule": section["checkpoint_rule"],
@@ -230,7 +271,7 @@ def _validate_eval(section: dict[str, Any]) -> dict[str, Any]:
         raise ConfigError(f"eval.batch_size 必须是正整数，收到 {batch_size!r}")
     if not isinstance(section["amp"], bool):
         raise ConfigError("eval.amp 必须是布尔值。")
-    _require_choice(section["fusion"], ("product", "mean", "max"), "eval.fusion")
+    _require_choice(section["fusion"], _FUSIONS, "eval.fusion")
     _require_choice(section["interpolation"], ("bilinear",), "eval.interpolation")
     if section["align_corners"] is not False:
         raise ConfigError("eval.align_corners 必须为 false（课程与 AGENTS.md 固定）。")
@@ -270,7 +311,7 @@ def _validate_ablation_entry(entry: Any, index: int) -> dict[str, Any]:
     if unknown_categories:
         raise ConfigError(f"{where}.categories 含未知类别 {sorted(unknown_categories)}")
     fusion = entry.get("fusion", "product")
-    _require_choice(fusion, ("product", "mean", "max"), f"{where}.fusion")
+    _require_choice(fusion, _FUSIONS, f"{where}.fusion")
     reuse = entry.get("reuse_baseline_checkpoint", True)
     if reuse is not True:
         raise ConfigError(f"{where}.reuse_baseline_checkpoint 必须为 true（本项目消融不重新训练）。")
@@ -306,15 +347,38 @@ def _sha256(canonical: str) -> str:
 
 @dataclass(frozen=True)
 class Config:
-    """校验后的完整配置。``training_config_sha256`` 不含 eval/ablation。"""
+    """校验后的完整配置。``training_config_sha256`` 不含 eval/ablation。
 
-    experiment: dict[str, Any]
-    data: dict[str, Any]
-    model: dict[str, Any]
-    train: dict[str, Any]
-    eval: dict[str, Any]
-    ablations: tuple[dict[str, Any], ...]
+    内部保存递归冻结的映射；对外属性返回深拷贝，调用方修改返回值不会
+    影响配置或其哈希。
+    """
+
+    _payload: Mapping[str, Any]
     training_config_sha256: str
+
+    @property
+    def experiment(self) -> dict[str, Any]:
+        return _thaw(self._payload["experiment"])
+
+    @property
+    def data(self) -> dict[str, Any]:
+        return _thaw(self._payload["data"])
+
+    @property
+    def model(self) -> dict[str, Any]:
+        return _thaw(self._payload["model"])
+
+    @property
+    def train(self) -> dict[str, Any]:
+        return _thaw(self._payload["train"])
+
+    @property
+    def eval(self) -> dict[str, Any]:
+        return _thaw(self._payload["eval"])
+
+    @property
+    def ablations(self) -> tuple[dict[str, Any], ...]:
+        return tuple(_thaw(entry) for entry in self._payload["ablations"])
 
     @property
     def name(self) -> str:
@@ -335,13 +399,12 @@ class Config:
 
     def ablation_config_sha256(self, ablation_name: str) -> str:
         """消融哈希：推理规则 + 该消融定义（同一基线下不同消融互不相同）。"""
-        entry = self.ablation(ablation_name)
-        return _sha256(_canonical({"eval": self.eval, "ablation": entry}))
+        return _sha256(_canonical({"eval": self.eval, "ablation": self.ablation(ablation_name)}))
 
     def ablation(self, name: str) -> dict[str, Any]:
         for entry in self.ablations:
             if entry["name"] == name:
-                return dict(entry)
+                return entry
         raise ConfigError(f"未登记的消融：{name!r}；已登记 {[a['name'] for a in self.ablations]}")
 
     def training_payload(self) -> dict[str, Any]:
@@ -355,11 +418,11 @@ class Config:
     def effective(self) -> dict[str, Any]:
         """写入 config.resolved.yaml 的最终有效配置，含框架默认值。"""
         return {
-            "experiment": dict(self.experiment),
-            "data": dict(self.data),
-            "model": dict(self.model),
-            "train": dict(self.train),
-            "eval": dict(self.eval),
+            "experiment": self.experiment,
+            "data": self.data,
+            "model": self.model,
+            "train": self.train,
+            "eval": self.eval,
             "ablations": list(self.ablations),
             "effective": {
                 "optimizer": {
@@ -411,12 +474,16 @@ def validate_config(raw: Mapping[str, Any]) -> Config:
         _canonical({"seed": experiment["seed"], "data": data, "model": model, "train": train})
     )
     return Config(
-        experiment=experiment,
-        data=data,
-        model=model,
-        train=train,
-        eval=eval_section,
-        ablations=tuple(ablations),
+        _payload=_freeze(
+            {
+                "experiment": experiment,
+                "data": data,
+                "model": model,
+                "train": train,
+                "eval": eval_section,
+                "ablations": ablations,
+            }
+        ),
         training_config_sha256=training_hash,
     )
 
@@ -452,7 +519,7 @@ def _set_path(container: Any, keys: list[str], value: Any, original: str) -> Non
             return
         _set_path(container[key], rest, value, original)
     elif isinstance(container, list):
-        if not key.isdigit():
+        if not (key.isascii() and key.isdigit()):
             raise ConfigError(f"override {original!r} 的列表下标必须是整数，收到 {key!r}")
         index = int(key)
         if index >= len(container):
@@ -468,6 +535,12 @@ def _set_path(container: Any, keys: list[str], value: Any, original: str) -> Non
 def apply_overrides(raw: Mapping[str, Any], overrides: list[str]) -> dict[str, Any]:
     """把 CLI override 合入原始配置；校验仍由 :func:`validate_config` 统一执行。"""
     merged = yaml.safe_load(yaml.safe_dump(dict(raw)))  # 深拷贝，避免修改调用方对象
+    if merged.get("ablation") is not None:
+        entries = merged["ablation"] if isinstance(merged["ablation"], list) else [merged["ablation"]]
+        for entry in entries:
+            if isinstance(entry, dict):
+                entry.update(_with_defaults(entry))
+        merged["ablation"] = entries if isinstance(merged["ablation"], list) else entries[0]
     for override in overrides:
         keys, value = _parse_override(override)
         _set_path(merged, keys, value, override)

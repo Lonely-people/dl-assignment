@@ -187,3 +187,69 @@ def test_empty_config_file_is_rejected(tmp_path: Path) -> None:
     path.write_text("")
     with pytest.raises(ConfigError, match="为空"):
         load_config(str(path))
+
+
+# ---------------------------------------------------------------- 评审补充
+
+def test_ablation_layer_must_be_a_trained_layer() -> None:
+    raw = _raw()
+    raw["model"]["layers"] = ["layer1", "layer2"]
+    raw["ablation"][0]["inference_layers"] = ["layer3"]
+    with pytest.raises(ConfigError, match="不在训练层"):
+        validate_config(raw)
+
+
+def test_ablation_override_of_omitted_default_field() -> None:
+    raw = _raw()
+    del raw["ablation"][0]["fusion"]  # 按 AGENTS.md 示例省略可选字段
+    merged = apply_overrides(raw, ["ablation.0.fusion=mean"])
+    config = validate_config(merged)
+    assert config.ablation("single_scale_inference")["fusion"] == "mean"
+
+
+def test_seed_must_be_uint32() -> None:
+    for bad in (-1, 2**32, 1.5, "42"):
+        raw = _raw()
+        raw["experiment"]["seed"] = bad
+        with pytest.raises(ConfigError, match="seed"):
+            validate_config(raw)
+    raw = _raw()
+    raw["experiment"]["seed"] = 2**32 - 1
+    assert validate_config(raw).seed == 2**32 - 1
+
+
+def test_min_lr_cannot_exceed_learning_rate() -> None:
+    raw = _raw()
+    raw["train"]["min_lr"] = 1.0
+    with pytest.raises(ConfigError, match="min_lr"):
+        validate_config(raw)
+
+
+def test_cross_layer_max_fusion_is_not_accepted() -> None:
+    raw = _raw()
+    raw["eval"]["fusion"] = "max"
+    with pytest.raises(ConfigError, match="fusion"):
+        validate_config(raw)
+    raw = _raw()
+    raw["ablation"][0]["fusion"] = "max"
+    with pytest.raises(ConfigError, match="fusion"):
+        validate_config(raw)
+
+
+def test_non_ascii_list_index_is_a_config_error() -> None:
+    with pytest.raises(ConfigError, match="下标"):
+        load_config(str(CONFIG_PATH), ["ablation.².fusion=mean"])
+
+
+def test_config_is_immutable_through_returned_objects() -> None:
+    config = load_config(str(CONFIG_PATH))
+    before = config.training_config_sha256
+    config.train["batch_size"] = 999
+    config.ablation("single_scale_inference")["categories"].append("grid")
+    assert config.train["batch_size"] == 16
+    assert "grid" not in config.ablation("single_scale_inference")["categories"]
+    assert config.training_config_sha256 == before
+    # effective() 的返回值也是独立副本。
+    effective = config.effective()
+    effective["train"]["epochs"] = 1
+    assert config.train["epochs"] == 50

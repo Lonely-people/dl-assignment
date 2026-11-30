@@ -64,3 +64,17 @@ def test_check_data_rejects_invalid_category(tmp_path: Path) -> None:
 def test_check_data_requires_category_or_all(tmp_path: Path) -> None:
     with pytest.raises(SystemExit):
         main(["--data-root", str(tmp_path)])
+
+
+def test_check_data_all_reports_every_category(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    from stfpm.constants import CATEGORIES
+
+    for category in CATEGORIES:
+        _write(tmp_path / category / "train" / "good" / "000.png")
+    exit_code = main(
+        ["--data-root", str(tmp_path), "--all", "--image-size", "4", "4"]
+    )
+    assert exit_code == 0
+    report = _parse_json(capsys.readouterr().out)
+    assert [row["category"] for row in report] == list(CATEGORIES)
+    assert all(row["status"] == "OK" and row["n_train_good"] == 1 for row in report)

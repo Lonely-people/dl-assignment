@@ -86,7 +86,7 @@ def test_train_dataset_rejects_symlink_escape(tmp_path: Path) -> None:
     link = root / "bottle" / "train" / "good" / "leak.png"
     target = root / "bottle" / "test" / "good" / "000.png"
     os.symlink(target.resolve(), link)
-    with pytest.raises(DataError, match="越界"):
+    with pytest.raises(DataError, match="重定向"):
         MVTecTrainDataset(root, "bottle", (4, 4))
 
 
@@ -253,3 +253,121 @@ def test_mask_rejects_non_integer_dtypes() -> None:
 def test_image_orig_hw_reads_header_only(tmp_path: Path) -> None:
     path = _save(tmp_path / "x.png", _rgb(11, 13))
     assert image_orig_hw(path) == (11, 13)
+
+
+# ---------------------------------------------------------------- 目录级软链接与批量 collate
+
+def test_train_dataset_rejects_symlinked_train_good_directory(tmp_path: Path) -> None:
+    root = build_dataset(tmp_path)
+    train_dir = root / "bottle" / "train"
+    real = tmp_path / "elsewhere_good"
+    (train_dir / "good").rename(real)
+    os.symlink(real.resolve(), train_dir / "good")
+    with pytest.raises(DataError, match="重定向"):
+        MVTecTrainDataset(root, "bottle", (4, 4))
+
+
+def test_train_dataset_rejects_symlinked_train_directory(tmp_path: Path) -> None:
+    root = build_dataset(tmp_path)
+    category_dir = root / "bottle"
+    real = tmp_path / "elsewhere_train"
+    (category_dir / "train").rename(real)
+    os.symlink(real.resolve(), category_dir / "train")
+    with pytest.raises(DataError, match="重定向"):
+        MVTecTrainDataset(root, "bottle", (4, 4))
+
+
+def test_train_dataset_rejects_symlinked_category_directory(tmp_path: Path) -> None:
+    root = build_dataset(tmp_path)
+    category_dir = root / "bottle"
+    real = tmp_path / "elsewhere_bottle"
+    category_dir.rename(real)
+    os.symlink(real.resolve(), category_dir)
+    with pytest.raises(DataError, match="重定向"):
+        MVTecTrainDataset(root, "bottle", (4, 4))
+
+
+def test_eval_dataset_rejects_symlinked_test_directory(tmp_path: Path) -> None:
+    root = build_dataset(tmp_path)
+    category_dir = root / "bottle"
+    real = tmp_path / "elsewhere_test"
+    (category_dir / "test").rename(real)
+    os.symlink(real.resolve(), category_dir / "test")
+    with pytest.raises(DataError, match="重定向"):
+        MVTecEvalDataset(root, "bottle", (4, 4))
+
+
+def test_root_itself_may_be_a_symlink(tmp_path: Path) -> None:
+    real_root = build_dataset(tmp_path / "real")
+    link_root = tmp_path / "link_root"
+    os.symlink(real_root.resolve(), link_root)
+    dataset = MVTecTrainDataset(link_root, "bottle", (4, 4))
+    assert len(dataset) == 3
+    eval_dataset = MVTecEvalDataset(link_root, "bottle", (4, 4))
+    assert len(eval_dataset) == 3
+
+
+def test_eval_collate_stacks_images_and_keeps_metadata_list(tmp_path: Path) -> None:
+    from torch.utils.data import DataLoader
+
+    from stfpm.data import collate_eval_batch
+
+    root = build_dataset(tmp_path)
+    dataset = MVTecEvalDataset(root, "bottle", (4, 4))
+    loader = DataLoader(dataset, batch_size=2, collate_fn=collate_eval_batch, shuffle=False)
+    batches = list(loader)
+    assert len(batches) == 2
+    images, metadata = batches[0]
+    assert images.shape == (2, 3, 4, 4) and images.dtype == torch.float32
+    assert isinstance(metadata, list) and len(metadata) == 2
+    # metadata 与图像同序，可用于按 sample_id 单独加载原尺寸 mask。
+    assert [meta.sample_id for meta in metadata] == [
+        "bottle/test/broken_large/000.png",
+        "bottle/test/broken_small/000.png",
+    ]
+    assert [dataset.load_mask(meta.sample_id).shape for meta in metadata] == [(7, 9), (7, 9)]
+
+
+# ---------------------------------------------------------------- ground_truth 结构
+
+def test_ground_truth_good_directory_is_rejected(tmp_path: Path) -> None:
+    root = build_dataset(tmp_path)
+    _save(root / "bottle" / "ground_truth" / "good" / "000_mask.png", np.zeros((6, 8), np.uint8))
+    with pytest.raises(DataError, match="正常图没有真值 mask"):
+        MVTecEvalDataset(root, "bottle", (4, 4))
+
+
+def test_ground_truth_non_mask_file_is_rejected(tmp_path: Path) -> None:
+    root = build_dataset(tmp_path)
+    (root / "bottle" / "ground_truth" / "broken_large" / "notes.txt").write_text("x")
+    with pytest.raises(DataError, match=r"非 \*_mask.png"):
+        MVTecEvalDataset(root, "bottle", (4, 4))
+
+
+def test_ground_truth_nested_directory_is_rejected(tmp_path: Path) -> None:
+    root = build_dataset(tmp_path)
+    (root / "bottle" / "ground_truth" / "broken_large" / "nested").mkdir()
+    with pytest.raises(DataError, match="不允许子目录"):
+        MVTecEvalDataset(root, "bottle", (4, 4))
+
+
+def test_ground_truth_defect_without_test_directory_is_rejected(tmp_path: Path) -> None:
+    root = build_dataset(tmp_path)
+    _save(
+        root / "bottle" / "ground_truth" / "ghost" / "000_mask.png",
+        np.zeros((7, 9), dtype=np.uint8),
+    )
+    with pytest.raises(DataError, match="没有对应的测试缺陷目录"):
+        MVTecEvalDataset(root, "bottle", (4, 4))
+
+
+def test_mask_with_alpha_channel_is_rejected(tmp_path: Path) -> None:
+    root = build_dataset(tmp_path)
+    rgba = np.zeros((7, 9, 4), dtype=np.uint8)
+    rgba[..., 3] = 255
+    Image.fromarray(rgba, "RGBA").save(
+        root / "bottle" / "ground_truth" / "broken_large" / "000_mask.png"
+    )
+    dataset = MVTecEvalDataset(root, "bottle", (4, 4))
+    with pytest.raises(DataError, match="单通道"):
+        dataset.load_mask("bottle/test/broken_large/000.png")
