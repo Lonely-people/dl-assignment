@@ -5,7 +5,8 @@
 
 ## P0 — 阅读材料、仓库审计、环境检查
 
-- 状态：DONE（P1 的实现依赖下方“待学生审批”的依赖方案，尚未开始）
+- 状态：DONE
+- 依赖审批：学生已批准 P0 末尾的依赖方案（Python 3.12、torch 2.9.1+cu128、torchvision 0.24.1+cu128 及 PyPI 其余包）。
 - 修改文件：`PROGRESS.md`（新增）
 - 执行命令：
   ```bash
@@ -88,3 +89,37 @@
 - 不升级驱动、不装系统级 CUDA；版本以 `uv.lock` 锁定。
 - 如学生希望改用更新的 torch（如 2.14/2.15 系列需 cu126/cu129/cu130 索引与 Python ≥3.11），
   请在审批时说明，我再按对应官方配套版本调整。
+
+## P1a — 项目环境（uv）
+
+- 状态：DONE
+- 修改文件：`pyproject.toml`（新增）、`.python-version`（新增，`3.12`）、`uv.lock`（新增）、`PROGRESS.md`
+- 执行命令：
+  ```bash
+  uv python pin 3.12          # -> .python-version = 3.12（uv 本地已有 3.12.16，无下载）
+  uv sync                     # 按 pyproject.toml 解析并安装
+  uv run python -c "...torch cuda check..."
+  uv run python check_metrics.py
+  uv run python example_metrics.py
+  uv run python -c "resnet18 前向，核对每层形状"
+  du -sh .venv
+  ```
+- 依赖变更（**学生已批准**）：
+  - `torch==2.9.1+cu128`、`torchvision==0.24.1+cu128`，索引 `https://download.pytorch.org/whl/cu128`（`[tool.uv.index]` explicit）
+  - `numpy 2.5.5`、`pillow 13.0.0`、`scikit-learn 1.9.1`、`pyyaml 6.0.4`、`matplotlib 3.11.2`、`tqdm 4.70.1`
+  - dev：`pytest 9.2.0`
+  - 附带解析：`scipy 1.18.1`、`triton 3.5.1`、`nvidia-*cu12 == 12.8.*`、`sympy 1.14.0` 等
+- 实际输出与产物：
+  - `uv sync` 成功；`.venv/` 实测 **6.9 GiB**（含 CUDA 运行时），`~/.cache/uv` 12 GiB。
+  - `uv run python`：Python 3.12.16；torch **2.9.1+cu128**，CUDA runtime **12.8**，`torch.cuda.is_available() -> True`；
+    GPU `NVIDIA GeForce RTX 4060 Laptop GPU`，capability `(8, 9)`，`total_memory 7.62 GiB`；一次 GPU 矩阵乘通过。
+  - `torchvision 0.24.1+cu128`；`ResNet18_Weights.IMAGENET1K_V1` 的 URL 为
+    `https://download.pytorch.org/models/resnet18-f37072fd.pth`（本机权重缓存**尚不存在**，P4 首次训练时自动下载）。
+  - 课程自检在项目环境内复跑：`check_metrics.py` 8/8 OK；`example_metrics.py` 输出 1.0000 / 0.8000。
+  - 形状契约实测（batch=2，320×320）：conv1→160²、maxpool→80²、`layer1` **(2,64,80,80)**、
+    `layer2` **(2,128,40,40)**、`layer3` **(2,256,20,20)**，与 AGENTS.md §3.1 一致。
+- 检查结果：环境可重建（`pyproject.toml` + `uv.lock`），未升级驱动/系统 CUDA，未使用 `pip install`。
+- 配置变更及理由：无。
+- Git 提交：3971290 `Set up uv environment with CUDA torch`（与 `pyproject.toml`、`.python-version`、`uv.lock` 同属一次原子提交）
+- 阻塞/风险：无。`.venv/` 与缓存已被 `.gitignore` 覆盖。
+- 下一项：P1b 数据模块、配置解析、CLI 骨架与数据隔离单元测试。
