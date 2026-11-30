@@ -164,7 +164,7 @@
 
 ## P1c — 评审修复（数据隔离、评测 collate、配置边界、PROGRESS 哈希）
 
-- 状态：DONE（待学生复核后合入 main）
+- 状态：DONE（已合入 main：`b92f93e`；评审修复分支与 worktree 已删除）
 - 修改文件：`stfpm/data.py`、`stfpm/config.py`、`scripts/check_data.py`、
   `tests/test_data.py`、`tests/test_config.py`、`tests/test_cli.py`、`PROGRESS.md`
 - 执行命令：
@@ -177,6 +177,12 @@
   - `pytest`：**67 passed**（数据 35、配置 27、CLI 5；较 P1b 新增 19 项回归测试）。
   - `check_data --category grid`：`image_modes={'L': 264}`，`tensor=[3, 320, 320]`。
   - `check_data --all`：15 类全部 `[OK]`，exit code 0。
+  - 合入 main 后复核（主工作树、当前依赖）：`pytest` **67 passed**；`check_metrics.py` 8/8 OK；
+    `example_metrics.py` 1.0000 / 0.8000。
+  - 真实数据只读核对：15 类 `MVTecEvalDataset` 结构枚举合计 **1725** 张测试样本
+    （正常 467 / 异常 1258），与课程手册一致；`find .../ground_truth ... | file` 显示 **1258** 个
+    真实 mask 全为 8-bit 灰度（模式 `L`），兼容新收紧的单通道校验；grid/screw/zipper 原图为 `L`，
+    其余 12 类为 `RGB`。此轮未解码任何测试图像像素或 mask 像素。
 - 修复项（对应评审意见）：
   1. **PROGRESS 哈希**：P1a/P1b 的 `3971290`/`8cb03bd` 来自 amend 前的悬空提交，已改为按主题
      `git log --grep` 检索，不在提交内部硬编码未定稿哈希。
@@ -205,4 +211,4 @@
 - 阻塞/风险：
   - 评审提到的 `psutil` 尚未加入；P3 内存压测如需它，会先按 §0.2 单独申请依赖审批。
   - `eval.max` 若将来确需跨层 max 融合，应先在 EXPERIMENT_PLAN 登记再扩展配置。
-- 下一项：学生复核本 worktree 的改动 → 合入 main → P2 模型/损失/异常图。
+- 下一项：P2 模型/损失/异常图。
