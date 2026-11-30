@@ -21,7 +21,7 @@
 - 每完成一个阶段，更新 `PROGRESS.md`，记录实际执行的命令、修改的文件、真实输出、未完成事项与阻塞原因。
 - 代码注释和解释优先使用中文，代码标识符使用清晰的英文；避免大量重复注释。
 - 不编造训练日志、指标、GPU 占用、耗时、图表、引用或成功状态。没有实际运行就标记 `NOT_RUN`；被阻塞就标记 `BLOCKED`。
-- 学生必须能够解释关键方法和代码。记录 AI 辅助内容，不代替学生的理解、独立判断与署名责任。
+- 学生是本课程项目的唯一署名作者。AI 仅作为工具使用，不代替学生的理解与独立判断；Agent 不得以学生名义署名、代填学号/姓名，也不得把 AI 生成内容表述为学生独立完成。具体 AI 使用记录在 `docs/AI_USAGE.md`。
 - 本文件的技术默认值是建议方案，不是课程规定，也不代表学生已经批准正式实验配置。
 
 ### 0.1 信息优先级与授权边界
@@ -45,10 +45,10 @@
 - 每完成一个可验证的阶段（如数据模块、损失函数、训练器）做一次原子提交；提交信息不得编造未实际完成的内容。
 - 以下文件禁止纳入 Git 跟踪（已在 `.gitignore` 中声明，且不得用 `git add -f` 强行加入）：
   - 数据集目录（本机为 `dataset1/`，即 MVTec AD 原始数据；其他机器的 `--data-root` 同样不跟踪）；
-  - 课程材料 `AD_assignment.pdf` 与 `课程项目参考格式.docx`；
+  - 课程材料 `AD_assignment.pdf`（任务与评测依据）与 `课程项目参考格式.docx`（仅用于最终 Word 报告排版，不作为技术依据）；
   - `runs/`、`.venv/`、`__pycache__/`、检查点与权重文件、编辑器临时文件。
 - 若发现上述文件已被误跟踪，使用 `git rm --cached <path>` 取消跟踪，不删除磁盘上的原始文件。
-- Agent 创建的提交在正文末尾附加 `Co-Authored-By: Claude Code <noreply@anthropic.com>`。
+- Agent 创建的提交以学生为作者，正文末尾空一行后附加 `Co-Authored-By: Claude Code <noreply@anthropic.com>`，仅用于披露工具参与；该 trailer 不改变课程对学生独立完成与署名责任的要求，也不替代 `docs/AI_USAGE.md` 的详细说明。正文不得替学生署名或代填个人信息。
 - Python 依赖统一使用 `uv` 管理：`pyproject.toml` 声明直接依赖，`uv.lock` 锁定解析结果，两者随代码提交；虚拟环境为项目内 `.venv/`，不提交 Git。运行命令优先使用 `uv run`。
 - 新增、升级或移除依赖前必须向学生提交审查请求，说明包名与版本约束、用途、为何现有依赖无法满足、对安装体积、构建时间、CUDA/torch 兼容性的影响；获得明确批准后才能执行 `uv add` / `uv remove` / `uv lock --upgrade`，并将依赖变更作为独立提交。
 - 不得在未获批准时运行 `pip install`、`uv add`、`uv lock --upgrade`，或擅自升级 torch、torchvision、CUDA 版本与显卡驱动。
@@ -151,18 +151,20 @@ CATEGORIES = (
 - `MVTecTrainDataset(root, category, image_size)`：仅枚举指定类别的 `train/good`，返回图像张量。不读取或持有测试标签、mask。
 - `MVTecEvalDataset(root, category, image_size)`：只在正式评价或人工 fixture 测试时使用，返回图像张量和独立 metadata；metadata 至少包含 `sample_id`、`orig_hw`、`label`、`mask_path`（正常图为 `None`）。
 
-建议评测时按 metadata 单独加载 mask，以 `orig_hw=(H,W)` 为准。不要让 DataLoader 默认 collate 把不同原尺寸的 mask 堆叠成同一个张量。可使用 `batch_size=1` 或自定义 collate；不允许因尺寸不同而缩小 mask。
+建议评测时按 metadata 单独加载 mask，以 `orig_hw=(H,W)` 为准。不要让 DataLoader 默认 collate 把不同原尺寸的 mask 堆叠成同一个张量。图像前向可以按固定的 320×320 组成 batch（默认 8，P4 实测后锁定）；mask 与异常图必须按 `sample_id` 单独配对和校验，不能依赖 batch 内顺序推断。不允许因尺寸不同而缩小 mask。
 
 具体要求：
 
 - PIL `Image.open(...).convert("RGB")` 处理灰度图和 RGB 图；记录原图尺寸后再 resize。
+- 预处理 resize 固定使用 `img.resize((W_new, H_new), resample=Image.Resampling.BILINEAR)`：Pillow ≥ 9.1 的枚举写法，参数顺序为 `(W,H)`，Pillow 版本由 `uv.lock` 锁定。
+- 异常图插值固定使用 `torch.nn.functional.interpolate(..., mode="bilinear", align_corners=False)`。Pillow 与 torch 的双线性实现并不数值等价，二者不可互换；不得为提速把预处理换成 torch 插值，除非用固定像素测试证明等价并在锁定前记录。
 - 明确 `PIL.Image.size` 返回 `(W,H)`，而 tensor 与 NumPy map 使用 `(H,W)`。
 - 主方法将图像双线性 resize 至 `320 × 320`，随后转 `float32`、缩放至 `[0,1]`，使用 ImageNet mean `[0.485, 0.456, 0.406]` 和 std `[0.229, 0.224, 0.225]`。
 - 训练和推理使用相同基础预处理；Teacher 和 Student 接收同一张预处理图像。
 - 基线不做裁剪、随机增强、padding 或旋转。未来若改变几何预处理，必须实现明确的反变换并在测试前锁定。
-- mask 保持原始空间尺寸；只接受 bool、0/1 或 0/255，发现其他灰度值、缺失文件、重复身份或尺寸不符时报告错误，不静默修复或跳过。
+- mask 保持原始空间尺寸；读入后先校验取值集合（只接受 bool、全 0/1 或全 0/255），随后立即转为 `bool` 数组并以 1 byte/像素保存。发现其他灰度值、缺失文件、重复身份或尺寸不符时报告错误，不静默修复或跳过。
 - 枚举路径稳定排序；训练可随机 shuffle，测试不 shuffle。对符号链接/实际路径做边界检查，防止训练样本指向测试数据。
-- 训练数据检查只能扫描 `train/good`。真实测试文件数量、标注及配对完整性检查属于正式评价阶段。
+- 训练数据检查只能扫描 `train/good`。真实测试文件数量、标注及配对完整性检查属于正式评价阶段；正式评测前的存储容量评估只能读取图像尺寸等元数据，不得读取缺陷 mask 或进行模型推理。
 
 ---
 
@@ -239,18 +241,26 @@ import torch
 import torch.nn.functional as F
 
 def feature_distance(t: torch.Tensor, s: torch.Tensor) -> torch.Tensor:
+    """返回 [B, 1, H, W] 的逐位置差异 D_l。"""
     assert t.ndim == 4 and t.shape == s.shape
     # AMP 下也在 FP32 计算归一化和差异，避免精度不足。
     t = F.normalize(t.detach().float(), p=2, dim=1, eps=1e-12)
     s = F.normalize(s.float(), p=2, dim=1, eps=1e-12)
     return 0.5 * (t - s).square().sum(dim=1, keepdim=True)
 
-def stfpm_loss(t_features, s_features, layers):
-    return sum(
-        feature_distance(t_features[name], s_features[name]).mean()
+def stfpm_loss(t_features, s_features, layers) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+    """返回 (总损失标量, {层名: 该层标量损失})。
+
+    第二个返回值用于训练日志与 NaN 定位；分项之和严格等于总损失。
+    """
+    per_layer = {
+        name: feature_distance(t_features[name], s_features[name]).mean()
         for name in layers
-    )
+    }
+    return sum(per_layer.values()), per_layer
 ```
+
+`stfpm_loss` 返回值契约：第一项是用于 `backward()` 的总损失标量，对 `layers` 顺序不敏感；第二项按 `layers` 中的层名给出各层标量，供 `train.csv` 逐层记录。不要只返回 sum 而丢弃分项，也不要让分项与总损失使用不同的 reduction（例如有的层取 mean、有的层取 sum）。权重固定为 1.0，不使用可学习的 `layer_weights`。
 
 不要用全张量默认 `MSELoss(reduction="mean")` 代替上述计算，因为它会额外除以通道数，改变不同层的相对权重。Loss 不包含图像标签、mask、交叉熵、分类头或重建目标。
 
@@ -334,11 +344,11 @@ model:
   teacher_weights: IMAGENET1K_V1
   student_weights: null
   layers: [layer1, layer2, layer3]
-  layer_weights: [1.0, 1.0, 1.0]
 
 train:
   epochs: 50
-  batch_size: 4
+  batch_size: 16            # P4 实测 16 或 32 后锁定；不再使用 4
+  drop_last: true           # 消除尾 batch，保证每 step 形状固定
   optimizer: adamw
   learning_rate: 0.001
   weight_decay: 0.0001
@@ -347,15 +357,13 @@ train:
   min_lr: 0.00001
   amp: true
   num_workers: 2
-  drop_last: false
   checkpoint_rule: last_epoch
   save_every: 10
 
 eval:
-  batch_size: 1
+  batch_size: 8             # 图像前向可批量；mask/异常图按 sample_id 单独配对
   amp: false
   fusion: product
-  gaussian_sigma: 0
   interpolation: bilinear
   align_corners: false
   image_score: max_after_restore
@@ -364,11 +372,15 @@ eval:
 ablation:
   name: single_scale_inference
   categories: [bottle, carpet, screw]
-  layers: [layer2]
+  inference_layers: [layer2]
   reuse_baseline_checkpoint: true
 ```
 
-scheduler 每个 epoch 调用一次，`T_max=epochs`；未列出的优化器参数应使用明确的框架默认值并写入最终有效配置。任何 CLI override 都要先解析为最终配置，再用于哈希、训练及报告。
+配置字段约定：
+
+- `model` 段只描述会改变训练结果的字段，其规范化后参与 `training config_sha256`。基线不使用 `layer_weights`（权重固定为 1.0），也不设置 `gaussian_sigma`（基线明确不使用 Gaussian 平滑）。解析器遇到未知或未使用的字段必须报错，不能静默忽略。
+- 消融是纯推理变体，只允许覆盖推理相关字段，不进入训练配置哈希；其自身字段单独规范化后参与 `ablation config_sha256`，并与基线实验 ID、基线配置哈希、所用 checkpoint 哈希一同写入消融目录的 `config.resolved.yaml`。基线训练结束后再修改 `ablation` 段，不得导致基线训练被判定为配置不符或需要重训。
+- `scheduler` 每个 epoch 调用一次，`T_max=epochs`；未列出的优化器参数应使用明确的框架默认值并写入最终有效配置。`drop_last=true` 时每个 epoch 丢弃最后至多 `batch_size-1` 个训练样本（固定 shuffle 下丢弃哪些样本可复现），被丢弃数量写入 `train_summary.json`，最终评估仍使用全部测试图。任何 CLI override 都要先解析为最终配置，再用于哈希、训练及报告。
 
 ### 4.3 环境建立
 
@@ -406,10 +418,15 @@ uv run python example_metrics.py
 - 先使用本地 GPU，逐类串行运行，只保留当前类别的模型与优化器。
 - 先用 bottle 的正常训练图执行若干 step 和 1 epoch，测量真实显存峰值及耗时。
 - 使用 `torch.amp` 或与已锁定 torch 版本兼容的 AMP 接口；GradScaler 配套使用。归一化、距离、融合和最终评测分数使用 FP32。
-- OOM 时开发阶段优先将 batch size 4 改为 2，再考虑降低输入分辨率；变更必须记录，重新锁定配置。正式测试后不允许静默改变配置。
+- batch size 在 P4 用真实显存实测后锁定，候选值为 16 或 32；不再回退到 4。训练开启 `drop_last=true` 消除尾 batch，使每 step 形状固定，避免尾 batch 的显存与耗时抖动。
+- 显存不足时按以下顺序调整并记录：先降 batch size（32 → 16 → 8），再开 gradient accumulation 保持有效 batch，最后才降低输入分辨率；任何变更都要在锁定前完成并重新测时。
 - 记录 `torch.cuda.max_memory_allocated()` 和 `max_memory_reserved()`，注意这与 `nvidia-smi` 的进程显存口径不同。
-- 用实测每 step 时间与 `ceil(N_train / batch_size) × epochs` 估计各类别耗时，不把估算写成实测；补充推理与 CPU AUROC 的独立耗时。
-- 精确 Pixel AUROC 会产生大量 CPU 数组和排序临时内存。只加载一个类别，原始异常图保存 float32，计算后释放数组；必要时关闭其他程序或使用有足够 RAM 的机器。
+- 用实测每 step 时间与 `ceil((N_train - dropped) / batch_size) × epochs` 估计各类别耗时，不把估算写成实测；补充推理与 CPU AUROC 的独立耗时。
+- 精确 Pixel AUROC 会在 CPU 上产生大量数组和排序临时内存，本机 RAM 只有 16 GiB，必须按以下方式处理：
+  - 只加载一个类别，计算完立即释放该类别像素数据，再进入下一类；禁止同时保留 15 类的 pixel 数据。
+  - mask 读入后转为 `bool`（1 byte/像素），异常图为 `float32`。
+  - 每个类别的`pixel_auroc` 在独立子进程中运行（如 `multiprocessing` spawn 或单独的 `scripts.evaluate --category` 调用），进程退出即归还全部内存；父进程只读取子进程写出的 `metrics.json`。
+  - 在 P3 用合成数据做一次 `160 × 1024 × 1024` 的内存压测（float32 分数 + bool mask + sklearn 排序临时量），当实测峰值超过可用 RAM 的 60% 时，才考虑按缺陷类型分块计算并加权合并（等价于全类别一次计算，不改变指标定义），该方案须在锁定前验证并记录。
 - 不为省内存而下采样 mask、采样像素或替换课程指标。若精确评测确实 OOM，报告阻塞并建议增加 CPU RAM。
 - 只有在实测资源不足、正式任务时间无法接受且学生授权后才考虑租卡。不要声称某配置一定能跑或预先给出未经实测的 GPU 小时数。
 
@@ -488,9 +505,10 @@ stfpm-mvtec/
 3. 初始化只含 Student 参数的 AdamW、cosine scheduler 和 AMP scaler。
 4. 每个 batch 执行 `optimizer.zero_grad(set_to_none=True)`，Teacher no_grad 前向、Student 前向、FP32 loss、反向、step。
 5. 检查 loss 与梯度有限性；遇 NaN、Inf 或 AMP 持续跳过更新，记录失败并停止，不生成成功结果。
-6. 按真实 batch 样本数加权计算 epoch mean loss，记录各层损失、lr、优化器实际更新次数、耗时。
-7. 每 10 epochs 和最终 epoch 保存 checkpoint。固定使用第 50 epoch 的 `last.pt`（若锁定配置改变 epochs，则使用对应最终轮）。
-8. 不根据最小 test loss、test AUROC 或可视化图像选择权重；没有验证集时也不声称 `best.pt` 是验证最优。
+6. 按真实 batch 样本数加权计算 epoch mean loss，记录各层损失（来自 `stfpm_loss` 的第二个返回值）、lr、优化器实际更新次数、耗时，以及 `drop_last` 丢弃的样本数。
+7. 每个 epoch 记录 loss 与 lr 到 `train.csv`，用于 P5 前的收敛性检查；固定使用第 50 epoch 的 `last.pt`（若锁定配置改变 epochs，则使用对应最终轮）。
+8. 每 10 epochs 和最终 epoch 保存 checkpoint。
+9. 不根据最小 test loss、test AUROC 或可视化图像选择权重；没有验证集时也不声称 `best.pt` 是验证最优。
 
 训练结束应验证 Student 的至少部分参数真实变化、Teacher 参数及 BatchNorm buffers 未变化。允许在训练期间检查正常训练图的特征差异和损失曲线，但不要求损失严格单调下降。
 
@@ -521,13 +539,13 @@ checkpoint 包含 `student_state_dict`、已完成 epoch、optimizer/scheduler/s
 
 对每张真实测试图执行以下过程：
 
-1. 获取图像和原始 `(H,W)`；将图像 tensor 送入当前类别的固定 Teacher/Student。
+1. 获取图像和原始 `(H,W)`；将图像 tensor 送入当前类别的固定 Teacher/Student（图像可以按固定 320×320 组成 batch 前向，mask 不参与 batch）。
 2. 生成连续异常图并恢复原图尺寸，计算原尺寸 max。
 3. 依据完整 `sample_id` 找对应真值，正常图使用零 mask。
 4. 校验 `mask.shape == anomaly_map.shape == orig_hw`，label 和 mask 语义一致、分数有限、map dtype 为 float32。
-5. 使用相同顺序收集 `image_labels`、`image_scores`、`pixel_masks`、`anomaly_maps`。
-6. 当前类别全部正常和异常测试图完成后，分别调用一次课程两个指标。
-7. 记录逐类指标和样本数，写出结果；释放该类别像素数据后再进入下一类。
+5. 使用相同顺序收集 `image_labels`、`image_scores`、`pixel_masks`、`anomaly_maps`；mask 在此处已是 bool 数组，异常图为 float32。
+6. 当前类别全部正常和异常测试图完成后，在独立子进程中分别调用一次课程两个指标（见 §4.4），进程退出即释放像素数据。
+7. 记录逐类指标和样本数，写出结果；父进程不保留该类别的像素数组，再进入下一类。
 
 ```python
 from metrics import image_auroc, pixel_auroc
@@ -579,7 +597,14 @@ runs/<experiment_id>/<category>/
 
 `prediction_index.csv` 包含 `sample_id, label, orig_h, orig_w, image_score, map_path, mask_relpath`；`map_path` 不会因不同缺陷目录的同名文件冲突。`.npy` 原始异常图使用 float32，不包含伪彩图。
 
-`metrics.json` 至少记录 `method, category, image_auroc, pixel_auroc, n_train, n_test_good, n_test_anomaly, checkpoint_sha256, config_sha256, status`。另记录实际训练、推理和评测耗时、硬件与 seed。
+**原始异常图的存储策略**：全部 15 类测试图共 1,725 张，约 1,111 张为 1024×1024；以 float32 保存原尺寸异常图约需 **6.0 GiB**。处置规则：
+
+- 默认 `save_raw_maps=true` 仅保存当前类别的 `.npy`；某类别评测与汇总表生成后，可在同一实验内保留其 `metrics.json`、`prediction_index.csv` 与 `figures/`，把 `maps/` 移到仓库外的归档目录，避免 15 类同时占用 6 GiB。
+- 保留与否必须在 `docs/EXPERIMENT_PLAN.md` 和 `summary.json` 中显式记录：`raw_maps_retained: true/false` 及归档路径。不得在保留与删除之间含糊。
+- 需要重新计算指标时，可用相同锁定 checkpoint 重新推理生成 `.npy`；这不改变已记录的分数。
+- 若磁盘空间不足，先报告并等待学生决定，不擅自删除已产出的评测产物。
+
+`metrics.json` 至少记录 `method, category, image_auroc, pixel_auroc, n_train, n_test_good, n_test_anomaly, checkpoint_sha256, training_config_sha256, ablation_config_sha256, status`。其中 `training_config_sha256` 只覆盖影响训练结果的字段，`ablation_config_sha256` 在基线中为 `null`；另记录实际训练、推理和评测耗时、硬件与 seed。
 
 完整结果汇总输出到 `runs/<experiment_id>/results.csv`、`summary.json` 与 `results.md`。只从真实、已通过完整性检查的 `metrics.json` 自动生成结果，不手工录入论文数值。
 
@@ -594,6 +619,7 @@ runs/<experiment_id>/<category>/
 - 固定三层特征、等权训练损失、乘积融合及原尺寸 max 评分。
 - 15 类独立训练、独立最终评价，使用一套预先确认的超参数。
 - 给出全部 15 类结果及 15 类宏平均。
+- 训练配置（`training_config_sha256`）与消融配置完全分离：锁定基线后调参只影响消融实验，不会连带改动基线训练记录。
 
 ### 8.2 必做消融：多尺度融合 vs 单尺度推理
 
@@ -613,9 +639,27 @@ runs/<experiment_id>/<category>/
 | STFPM baseline | 1,2,3 / 1,2,3（乘积） | 全部 15 类 | 必须 |
 | Single-scale inference | 1,2,3 / 2 | bottle、carpet、screw | 否 |
 
-若学生另行批准且资源允许，可在锁定前增加单层训练（仅 layer2 参与 loss）或输入分辨率对照（如 256 vs 320）；它们是额外研究，不是主项目完成的前提。
+**零训练成本的扩展消融**：这些变体只改变推理端的层选择与融合方式，复用主实验 checkpoint，不增加训练成本。注意每张图的异常图只有第二段插值（320×320 → 原尺寸）成本较高的部分相同，第一段逐层插值需要按层重算，但该成本远小于训练。建议在 P5 锁定前决定是否纳入：
 
-### 8.3 正式测试防泄漏门禁
+| 实验 ID | 推理层 | 融合方式 | 用途 |
+|---|---|---|---|
+| `mean_three_scale` | 1,2,3 | 等权算术平均 | 检验乘积是否过度抑制弱响应 |
+| `layer1_only` / `layer3_only` | 1 或 3 | 取 max | 单尺度对照，补全尺度效应 |
+
+这些实验共用主实验 checkpoint，需在 `docs/EXPERIMENT_PLAN.md` 中预先登记类别范围（建议与必做消融相同的三类）、评价规则与结果目录；是否实施由学生在锁定前决定，未登记的变体不得在看过测试结果后追加。
+
+若学生另行批准且资源允许，可在锁定前增加单层训练（仅 layer2 参与 loss）或输入分辨率对照（如 256 vs 320）；它们需要额外训练，是额外研究，不是主项目完成的前提。
+
+### 8.3 收敛性与锁定前验证
+
+课程默认不划验证集，因此不能用验证 loss 选择 checkpoint；但锁定 50 epochs 之前必须用**训练数据本身**确认收敛性：
+
+- 记录每 epoch 训练损失（总量与逐层），观察后半程是否趋于平台、有无持续振荡或 NaN 重新出现。
+- 在 locked 训练期间抽若干正常训练图（例如每类固定 8 张，seed 固定）计算特征差异图的分布，确认没有随 epoch 异常漂移；该诊断只用于训练稳定性判断，不进入指标。
+- 若曲线在 50 epochs 内尚未收敛，先报告并给出证据，再由学生决定延长轮数或调整优化器；不得依据测试结果决定。
+- 收敛性证据与曲线写入 `docs/EXPERIMENT_PLAN.md` 或 `runs/<experiment_id>/<category>/figures/`，作为锁定材料的一部分。
+
+### 8.4 正式测试防泄漏门禁
 
 在第一次真实测试集推理前，必须完成：
 
@@ -686,7 +730,7 @@ uv run python -m scripts.summarize --experiment-id stfpm_base
 uv run python -m scripts.visualize --experiment-id stfpm_base --data-root "/path/to/mvtec_ad" --category bottle
 ```
 
-`run_all --stage evaluate` 对 15 类正式评价；`--stage ablation` 执行已锁定的三类别单尺度推理，结果单独存放于 `runs/stfpm_base/ablations/single_scale_inference/`。`scripts.evaluate` 也需支持同一锁定计划中的单类恢复执行。`summarize` 区分完整主结果与部分结果；`visualize` 只消费已有真实预测，不重新训练、不修改评分文件。
+`run_all --stage evaluate` 对 15 类正式评价；每个类别的 `pixel_auroc` 在独立子进程中执行，避免 16 GiB 内存被多类别同时占用。`--stage ablation` 执行已锁定的推理变体（`single_scale_inference` 及 §8.2 中登记的可选零训练消融），结果单独存放于 `runs/stfpm_base/ablations/<ablation_name>/`，复用主实验 checkpoint，不重新训练。`scripts.evaluate` 也需支持同一锁定计划中的单类恢复执行；`scripts.summarize` 与可视化默认只读取保留的 `metrics.json` / `prediction_index.csv`，在 `maps/` 已归档时给出明确提示而不是报错。`summarize` 区分完整主结果与部分结果；`visualize` 只消费已有真实预测，不重新训练、不修改评分文件。
 
 ---
 
@@ -700,16 +744,20 @@ uv run python -m scripts.visualize --experiment-id stfpm_base --data-root "/path
 | 数据隔离 | 训练 dataset 只枚举当前类别 `train/good`；临时 fixture 中放置 test、mask、另一类别和越界路径，确认不会被读取 |
 | 数据身份 | 不同缺陷目录同名 `000.png` 正确对应各自 mask；正常图全零 mask；异常 mask 缺失时报错 |
 | 原尺寸 | 人工非方形及不同尺寸图像正确保留 `(H,W)`；灰度图正确转 3 通道 |
-| 特征形状 | 320×320 输入的三层输出与 §3.1 一致，Teacher/Student 层名和形状匹配 |
+| mask 取值 | 0/1、0/255、bool 三种输入均被接受并归一为同一 bool 数组；0–255 之间的中间灰度值被拒绝 |
+| 预处理后端 | Pillow bilinear 与 torch bilinear 在同一 fixture 上不等价（固定像素回归测试），防止实现被悄悄替换 |
+| 特征形状 | 320×320 输入的三层输出与 §3.1 一致，batch=16 时形状不变；Teacher/Student 层名和形状匹配 |
 | Teacher 冻结 | `model.train()` 后 Teacher 仍为 eval；优化器不含 Teacher；训练前后 Teacher 参数和 buffers 完全相同 |
 | Student 更新 | 至少一次真实 backward/step 后有效 Student 参数变化、梯度有限，损失可计算 |
-| Loss 数学 | 相同非零特征差异为 0；正交单位向量差异为 1；手算验证通道求和、空间均值、跨层求和；零向量无 NaN |
+| Loss 数学 | 相同非零特征差异为 0；正交单位向量差异为 1；手算验证通道求和、空间均值、跨层求和；零向量无 NaN；`stfpm_loss` 逐层分项之和严格等于总损失 |
+| 配置校验 | 已移除的 `layer_weights`、`gaussian_sigma` 字段出现时报错；训练配置哈希不受 `ablation` 段影响，反之亦然 |
 | 融合 | 对人工常量差异图验证乘积结果；层序不改变乘积；输出 shape 正确 |
 | 插值与评分 | 明确验证 `align_corners=False`；原尺寸图最大值与 image score 一致，而非模型输入图 max |
 | 评测配对 | 人工 fixture 中混合正常和异常、不同尺寸；一次汇总计算每项 AUROC；与课程函数直接计算一致 |
 | 原始分数 | 保存、读取 `.npy` 数值不变；可视化不修改原数组；评分不调用展示归一化 |
 | 锁定机制 | 非法配置、未完成 checkpoint、错类别、哈希不符、未锁定真实测试入口应拒绝 |
 | 汇总 | 15 类才产生主宏平均；缺类/重复/失败不产生完整宏平均；未舍入结果用于平均 |
+| 内存 | `160 × 1024 × 1024` 合成数据（float32 + bool）跑一次 `pixel_auroc`，记录峰值 RSS；子进程评测结束后父进程内存回落到基线 |
 | 恢复 | 小规模 epoch-boundary resume 正确恢复训练状态；不同实验配置被拒绝 |
 
 可运行的最小测试用例应使用 `tmp_path` 构造目录、随机 tensor 或确定数值数组。不得把真实测试图复制到测试 fixture 中。所有测试实际运行状态写入 `PROGRESS.md`。
@@ -738,12 +786,12 @@ Original image | Ground-truth mask | Predicted heatmap | Heatmap overlay
 
 1. **任务与数据**：工业异常识别和定位、15 类场景、正常训练限制、Image/Pixel AUROC 定义与宏平均。
 2. **研究动机与方法**：为何选择 STFPM，Teacher–Student 架构、多尺度特征、训练损失、异常图融合及原尺寸评分。
-3. **实验设置**：实际输入尺寸、优化器、batch、epoch、seed、预训练来源、实际训练部分和可训练参数、checkpoint 规则、GPU/显存/耗时、与原论文设置差别。
+3. **实验设置**：实际输入尺寸、优化器、batch size（含 `drop_last` 丢弃数量）、epoch、seed、预训练来源、实际训练部分和可训练参数、checkpoint 规则、GPU/显存/耗时，以及用 train/good 损失曲线说明 50 epochs 收敛性；与原论文设置的差别。
 4. **主结果**：方法、类别、Image AUROC、Pixel AUROC，完整 15 类及宏平均。表格使用真实运行产物。
-5. **消融**：相同 checkpoint 下三层 vs 单层推理，三个预选类别的逐类结果、变化量及解释。避免超出消融能支持的结论。
+5. **消融**：相同 checkpoint 下三层 vs 单层推理，三个预选类别的逐类结果、变化量及解释；如已登记并执行了平均融合或其它单尺度对照，一并报告。说明每项消融实际检验的是什么，避免超出其能支持的结论。
 6. **案例与讨论**：成功/失败、热图、误检漏检的可能原因；区分观察事实与推测。
-7. **局限和复现**：分辨率损失、特征蒸馏泛化、乘积融合可能抑制弱响应等作为待实际结果验证的机制分析；说明环境、命令、配置与失败。
-8. **参考文献与 AI 使用说明**：列出论文、代码、数据及权重来源；区分借用内容、自行实现及 AI 辅助范围。
+7. **局限和复现**：分辨率损失、特征蒸馏泛化、乘积融合可能抑制弱响应等作为待实际结果验证的机制分析；说明环境、命令、配置与失败，以及原始异常图是否长期保留。
+8. **参考文献与 AI 使用说明**：列出论文、代码、数据及权重来源；区分借用内容、自行实现及 AI 辅助范围。最终 Word 报告按课程提供的 `课程项目参考格式.docx` 排版（封面、章节层级、TOC、图表与参考文献样式），模板中的示例正文不得保留。
 
 AUROC 解释应与课程手册一致：随阈值扫描得到 TPR/FPR，完整 FPR∈[0,1] 下的曲线面积；像素级聚合整个类别的像素。报告值以 0–1 表示而非百分数。
 
@@ -772,11 +820,11 @@ STFPM        Macro (15)     <actual>       <actual>
 | P0 | 阅读材料、仓库审计、环境检查 | 保存真实环境信息、评分器自检通过；识别数据路径和缺失条件；确认 Git 仓库状态与 `uv` 可用性 |
 | P1 | Git/uv 初始化、基础工程、数据模块、配置 | 仓库已初始化并配置 `.gitignore`；`pyproject.toml` 与 `uv.lock` 就绪；正常数据隔离和人工配对测试通过 |
 | P2 | STFPM 网络、Loss、异常图 | 数学/shape/Teacher 冻结/Student 更新单测通过 |
-| P3 | 训练与恢复、评测器、CLI | 人工 fixture 端到端跑通；日志、checkpoint、精确 AUROC 接口正确 |
-| P4 | 本地 bottle smoke | 仅正常训练图，至少完成短训练；记录真实显存与耗时；不得测试真实缺陷图 |
-| P5 | 确认正式实验计划 | 学生确认所有配置和消融，生成 lock |
+| P3 | 训练与恢复、评测器、CLI | 人工 fixture 端到端跑通；日志、checkpoint、精确 AUROC 接口正确；`160 × 1024 × 1024` 内存压测与子进程评测验证通过 |
+| P4 | 本地 bottle smoke | 仅正常训练图，至少完成短训练；实测 batch 16/32 的显存与耗时并锁定 batch size；不得测试真实缺陷图 |
+| P5 | 确认正式实验计划 | 用 train/good 的 loss 曲线确认 50 epochs 收敛；学生确认所有配置与已登记的推理消融，生成 lock（训练配置哈希与消融配置哈希分离） |
 | P6 | 完整 15 类训练 | 每类实际训练完成，日志/配置/权重齐全，冻结 checkpoint 清单 |
-| P7 | 正式完整评测及消融 | 每类指标正确，完整 15 类宏平均、三类消融、原始预测可追溯 |
+| P7 | 正式完整评测及消融 | 每类指标正确，完整 15 类宏平均、必做消融与已登记消融、原始预测可追溯或归档路径清晰 |
 | P8 | 分析与交付 | 图表、案例、复现手册、报告骨架、引用和 AI 使用说明，学生复核 |
 
 若任务只能进行到 P3 或 P4（例如未提供数据或没有可用 GPU），应交付已实现且已验证的代码与真实测试输出，不宣称 P6–P8 已完成。
@@ -827,6 +875,7 @@ STFPM        Macro (15)     <actual>       <actual>
 ### 课程依据（本仓库随附材料）
 
 - `AD_assignment.pdf`：第 1 页任务与数据规模，第 2 页数据隔离和模型训练要求，第 3–4 页统一评测及报告要求。
+- `课程项目参考格式.docx`：课程 Word 报告排版模板（封面、章节层级、TOC、图表与参考文献样式）。只用于最终报告排版，不提供任务要求或技术规范；模板正文示例内容（关于 SplattingAvatar）与本项目无关，不得照搬。
 - `README.md`：数据使用、统一调用、原尺寸连续分数、配对与宏平均规则。（原说明中手册文件名为 docx；实际提供的是 PDF。）
 - `metrics.py`：课程最终评分接口 `image_auroc`、`pixel_auroc`。
 - `check_metrics.py`、`example_metrics.py`：固定人工数组自检及示例。
