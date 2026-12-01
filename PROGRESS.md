@@ -405,3 +405,41 @@
 - Git 提交：见 `git log --grep "Add reproducibility and environment utilities"`
 - 阻塞/风险：可用内存只有约 2.9 GiB（低于 P0 的 4.2 GiB），P3e 内存压测会更紧张，需实测。
 - 下一项：P3b 训练器与 `scripts.train`（含 smoke 与 checkpoint/resume）。
+
+## P3b — 训练器与 train CLI
+
+- 状态：DONE
+- 修改文件：新增 `stfpm/trainer.py`、`scripts/train.py`、`tests/test_trainer.py`；`PROGRESS.md`
+- 执行命令：
+  ```bash
+  uv run python -m pytest tests/test_trainer.py -q
+  uv run python -m pytest tests/ -q
+  uv run python -m scripts.train --config configs/stfpm.yaml --data-root dataset1 \
+      --category bottle --experiment-id smoke_p3 --runs-dir /tmp/stfpm_smoke --smoke
+  ```
+- 实际输出与产物：
+  - `tests/test_trainer.py`：**7 passed**；全仓 **132 passed**。
+  - 真实 bottle 冒烟（batch=16、AMP、320×320、1 epoch）：209 张 / drop_last 丢弃 1 张 →
+    **13 步**、13 次优化器更新、**2.26 秒**、最终损失 1.1937（layer1 0.3528 / layer2 0.4763 /
+    layer3 0.3646）。产物：`train.csv`、`train_summary.json`、`env.json`、
+    `checkpoints/last.pt`、`checkpoints/epoch_001.pt`。
+  - checkpoint 记录 `completed=True`、`smoke_only=True`、teacher 来源
+    `torchvision/resnet18/ResNet18_Weights.IMAGENET1K_V1`、可训练参数 2,782,784。
+- 修复的缺陷（开发中发现，均已加防护）：
+  - `torch.load(..., map_location=device)` 会把 checkpoint 里所有张量（含 RNG 状态）搬到 CUDA，
+    而 `torch.set_rng_state` 只接受 CPU 张量 → 改为先加载到 CPU、模型状态再显式 `.to(device)`。
+  - `torch.get_rng_state()` 在 CUDA 初始化后可能返回设备张量 → 保存前统一转 CPU ByteTensor。
+  - 无 CUDA 时 `GradScaler` 行为 → 按 `use_amp` 分支统计真实优化器更新数，避免把 CPU 下的每步都算成 AMP 跳过。
+- 检查结果：
+  - 优化器只含 Student 参数（测试断言 id 集合完全一致，AdamW `eps=1e-8`）。
+  - 每 epoch 记录总损失、逐层损失、lr、step 数、更新数、耗时；损失/梯度非有限时抛错并停止。
+  - `--category` 与 `--all` 互斥；已存在 checkpoint 且未加 `--resume` 时拒绝覆盖。
+  - resume 校验类别与训练配置哈希；RNG 状态类型不符时拒绝恢复。
+- 配置变更及理由：无。
+- 依赖变更：无。
+- Git 提交：见 `git log --grep "Add single-category trainer with checkpointing"`
+- 阻塞/风险：
+  - 真实冒烟每步约 0.17 s（13 步 2.26 s，含首步 CUDA 预热），正式 50 epochs/类约需
+    `13 × 50 × 0.17 ≈ 110 s`；此为单次冒烟实测外推，不是正式实测。
+  - `--smoke` 目前通过 override 把 epochs 设为 1；后续 P5 锁定前需明确 smoke 与正式配置的隔离。
+- 下一项：P3c 评测器与 `scripts.evaluate`（子进程 AUROC、按 sample_id 配对 mask）。
