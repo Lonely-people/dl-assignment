@@ -14,6 +14,8 @@ import argparse
 import sys
 from pathlib import Path
 
+import torch
+
 from stfpm.config import Config, ConfigError, load_config
 from stfpm.constants import CATEGORIES
 from stfpm.data import DataError
@@ -86,11 +88,19 @@ def main(argv: list[str] | None = None) -> int:
     exit_code = 0
     for category in categories:
         run_dir = resolve_run_dir(runs_dir, args.experiment_id, category)
-        existing = (run_dir / "checkpoints" / "last.pt").exists()
-        if existing and not args.resume:
-            print(f"跳过 {category}：已存在 {run_dir}，如需继续请用 --resume", file=sys.stderr)
-            exit_code = 1
-            continue
+        checkpoint = run_dir / "checkpoints" / "last.pt"
+        resume_from = None
+        if checkpoint.exists():
+            saved = torch.load(checkpoint, map_location="cpu", weights_only=False)
+            if saved.get("completed"):
+                print(f"跳过 {category}：已完成 {checkpoint}", file=sys.stderr)
+                exit_code = 1
+                continue
+            if not args.resume:
+                print(f"跳过 {category}：存在未完成 checkpoint，请用 --resume", file=sys.stderr)
+                exit_code = 1
+                continue
+            resume_from = checkpoint
         try:
             run_dir.mkdir(parents=True, exist_ok=True)
             if not (run_dir / "config.resolved.yaml").exists():
@@ -106,8 +116,8 @@ def main(argv: list[str] | None = None) -> int:
                 run_dir,
                 device=args.device,
                 smoke=args.smoke,
-                resume_from=(run_dir / "checkpoints" / "last.pt") if args.resume else None,
-                existing_run=args.resume,
+                resume_from=resume_from,
+                existing_run=resume_from is not None,
             )
         except (TrainingError, DataError, FileNotFoundError) as exc:
             print(f"[{category}] 训练失败：{exc}", file=sys.stderr)

@@ -117,6 +117,19 @@ def _serialisable_rng(state: dict[str, Any]) -> dict[str, Any]:
     return serialised
 
 
+def _rewrite_train_csv(
+    path: Path, fields: list[str], history: list[dict[str, Any]], keep_epochs: set[int]
+) -> None:
+    """按 history 重写 train.csv，只保留 keep_epochs 中的行。"""
+    rows = [row for row in history if int(row["epoch"]) in keep_epochs]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fields)
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({field: row[field] for field in fields})
+
+
 def _save_checkpoint(path: Path, payload: dict[str, Any]) -> None:
     """临时文件 + 原子替换，失败不覆盖有效 checkpoint。"""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -193,6 +206,17 @@ def train_category(
             raise TrainingError(f"checkpoint 类别 {resume_payload.get('category')!r} != {category!r}")
         if resume_payload.get("training_config_sha256") != config.training_config_sha256:
             raise TrainingError("checkpoint 的训练配置哈希与当前配置不符，拒绝恢复")
+        if resume_payload.get("experiment_id") != config.name:
+            raise TrainingError(
+                f"checkpoint 实验 {resume_payload.get('experiment_id')!r} != 当前实验 {config.name!r}"
+            )
+        saved_teacher = resume_payload.get("teacher", {}).get("source")
+        if saved_teacher != teacher.source:
+            raise TrainingError(
+                f"checkpoint Teacher 来源 {saved_teacher!r} != 当前 Teacher {teacher.source!r}"
+            )
+        if bool(resume_payload.get("smoke_only", False)) != smoke:
+            raise TrainingError("checkpoint 的 smoke 标记与本次运行不一致，拒绝恢复")
         student.load_state_dict(
             {key: value.to(torch_device) for key, value in resume_payload["student_state_dict"].items()}
         )
@@ -224,15 +248,27 @@ def train_category(
             raise TrainingError("checkpoint 的 DataLoader generator 状态无效，拒绝恢复")
         generator.set_state(saved_generator_state)
         start_epoch = int(resume_payload["epoch"])
+        if start_epoch >= total_epochs:
+            raise TrainingError(
+                f"checkpoint 已完成 {start_epoch}/{total_epochs} 轮，没有可继续的训练；"
+                "如需重训请使用新的实验目录"
+            )
 
     history: list[dict[str, Any]] = list(resume_payload.get("history", [])) if resume_payload else []
-    total_steps = 0
-    optimizer_updates = 0
-    skipped_steps = 0
+    # 恢复时继承已累计的步数、更新数与耗时，避免汇总被清零。
+    total_steps = int(resume_payload.get("steps", 0)) if resume_payload else 0
+    optimizer_updates = int(resume_payload.get("optimizer_updates", 0)) if resume_payload else 0
+    skipped_steps = int(resume_payload.get("skipped_steps", 0)) if resume_payload else 0
+    elapsed_before = float(resume_payload.get("elapsed_seconds", 0.0)) if resume_payload else 0.0
     timer = Timer()
+    timer.totals["epoch"] = elapsed_before
 
     train_csv = run_path / "train.csv"
     csv_fields = ["epoch", "total_loss", *config.layers, "lr", "steps", "optimizer_updates", "seconds"]
+    if resume_payload is not None:
+        # 恢复时截断到已完成的 epoch，避免重复行；若文件缺失则按 history 重建。
+        completed_epochs = {int(row["epoch"]) for row in history}
+        _rewrite_train_csv(train_csv, csv_fields, history, completed_epochs)
     write_header = not train_csv.exists()
 
     for epoch in range(start_epoch, total_epochs):
@@ -345,6 +381,9 @@ def train_category(
             "trainable_parameters": trainable,
             "optimizer_updates": optimizer_updates,
             "steps": total_steps,
+            "skipped_steps": skipped_steps,
+            "elapsed_seconds": timer.totals.get("epoch", 0.0),
+            "n_train": n_train,
             "dropped_samples_per_epoch": dropped,
         }
         _save_checkpoint(last_path, payload)

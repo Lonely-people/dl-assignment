@@ -567,3 +567,24 @@
   - 真正的 15 类正式流程（P5 之后）尚未运行；本阶段只验证门禁与产物链路。
   - 尚未实现 `scripts.summarize` 与 `scripts.visualize`（P7/P8）。
 - 下一项：P4 本地 bottle 正式 smoke（真实 209 张、batch 16/32 显存与耗时实测，锁定 batch size）。
+
+## P3g — 评审修复（续跑分流、锁定门禁、评测内存、P2 细节）
+
+> 本小节按 Hydrogren 审查报告逐项修复，分多个原子提交；每条修复都附带实测复现。
+
+### P1-1 续跑分流与统计继承
+
+- 实测复现：先训练 1 epoch（steps=2）后以 `resume_from=last.pt` 续跑**已完成**类别，
+  `train_summary.json` 被覆盖为 `steps=0, updates=0, elapsed=0.0`；对未开始类别传 `--resume`
+  会因 checkpoint 不存在而报错。
+- 修复：
+  - `trainer.train_category`：恢复时校验 `experiment_id`、`teacher.source`、`smoke_only`；
+    拒绝 `start_epoch >= total_epochs` 的续跑；从 checkpoint 继承 `steps`、`optimizer_updates`、
+    `skipped_steps` 与累计耗时；checkpoint 新增记录 `skipped_steps`、`elapsed_seconds`、`n_train`。
+  - 恢复时按 history 重写 `train.csv`（`_rewrite_train_csv`），只保留已完成 epoch，避免重复行。
+  - `scripts/run_all.py` 与 `scripts/train.py`：按 `last.pt` 存在与否 + `completed` 分流——
+    已完成跳过；未完成仅 `--resume` 时续跑；未开始一律全新训练。
+- 实测验证：已完成续跑被拒（`checkpoint 已完成 2/2 轮`）；回退到 epoch=1 后续跑，
+  `steps=4`、`updates=4`、`elapsed>0`，CSV 为 header + 2 行。
+- 新增测试：`test_resume_rejects_completed_checkpoint`、续跑统计断言、`train.csv` 行数断言；
+  `test_student_weights_change_and_teacher_does_not` 改为真实比较训练前后参数与 Teacher buffer。

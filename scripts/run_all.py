@@ -113,14 +113,19 @@ def _train_locked(config, data_root: str, experiment_dir: Path, device, resume: 
     for category in CATEGORIES:
         run_dir = experiment_dir / category
         checkpoint = run_dir / "checkpoints" / "last.pt"
-        if checkpoint.exists() and not resume:
+        # 按每个类别的真实状态分流：已完成跳过；未完成仅在 --resume 时续跑；
+        # 未开始一律全新训练（无论是否传 --resume）。
+        resume_from = None
+        if checkpoint.exists():
             payload = __import__("torch").load(checkpoint, map_location="cpu", weights_only=False)
             if payload.get("completed"):
                 print(f"跳过 {category}：已完成")
                 continue
-            print(f"跳过 {category}：存在未完成 checkpoint，请加 --resume", file=sys.stderr)
-            exit_code = 1
-            continue
+            if not resume:
+                print(f"跳过 {category}：存在未完成 checkpoint，请加 --resume", file=sys.stderr)
+                exit_code = 1
+                continue
+            resume_from = checkpoint
         try:
             run_dir.mkdir(parents=True, exist_ok=True)
             # §7.3：每个类别目录都应有最终有效配置与环境记录。
@@ -134,8 +139,8 @@ def _train_locked(config, data_root: str, experiment_dir: Path, device, resume: 
                 category,
                 run_dir,
                 device=device,
-                resume_from=checkpoint if resume else None,
-                existing_run=resume,
+                resume_from=resume_from,
+                existing_run=resume_from is not None,
             )
         except (TrainingError, DataError, FileNotFoundError) as exc:
             print(f"[{category}] 训练失败：{exc}", file=sys.stderr)

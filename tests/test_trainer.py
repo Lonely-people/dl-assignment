@@ -80,17 +80,36 @@ def test_single_epoch_training_writes_artifacts(tmp_path) -> None:
     assert summary["rng_state"]["torch_rng_available"] is True
 
 
-def test_student_weights_change_and_teacher_does_not(tmp_path) -> None:
+def test_student_weights_change_and_teacher_does_not(tmp_path, monkeypatch) -> None:
+    from stfpm.model import Student as _Student
+    from stfpm.model import Teacher as _Teacher
+
+    import stfpm.trainer as trainer
+
     root = _build_root(tmp_path, n_train=4)
     config = _config_file(tmp_path)
     run_dir = tmp_path / "runs" / "test_exp" / CATEGORY
-    result = train_category(config, root, CATEGORY, run_dir)
+
+    fixed_teacher = _Teacher.random_for_test()
+    teacher_buffers = {n: b.clone() for n, b in fixed_teacher.trunk.named_buffers()}
+    teacher_params = {n: p.clone() for n, p in fixed_teacher.trunk.named_parameters()}
+
+    # 构造 Student 后立即快照初始权重，再交给训练器使用。
+    student = _Student()
+    student_before = {n: p.detach().clone() for n, p in student.named_parameters()}
+    monkeypatch.setattr(trainer, "build_teacher_and_student", lambda: (fixed_teacher, student))
+
+    train_category(config, root, CATEGORY, run_dir)
+
+    changed = [
+        n for n, p in student.named_parameters()
+        if not torch.equal(p.detach().cpu(), student_before[n])
+    ]
+    assert changed, "训练后 Student 参数应发生变化"
+    assert all(torch.equal(b.cpu(), teacher_buffers[n]) for n, b in fixed_teacher.trunk.named_buffers())
+    assert all(torch.equal(p.detach().cpu(), teacher_params[n]) for n, p in fixed_teacher.trunk.named_parameters())
     checkpoint = torch.load(run_dir / "checkpoints" / "last.pt", weights_only=False)
-    teacher_source = checkpoint["teacher"]["source"]
-    assert teacher_source == "random/unit-test-only"
-    # 训练后 Student 不应再是初始状态：至少 conv1 有权重非零且有限。
-    conv1 = checkpoint["student_state_dict"]["trunk.conv1.weight"]
-    assert torch.isfinite(conv1).all()
+    assert checkpoint["teacher"]["source"] == "random/unit-test-only"
 
 
 def test_existing_checkpoint_is_not_overwritten(tmp_path) -> None:
@@ -100,6 +119,21 @@ def test_existing_checkpoint_is_not_overwritten(tmp_path) -> None:
     train_category(config, root, CATEGORY, run_dir)
     with pytest.raises(TrainingError, match="拒绝静默覆盖"):
         train_category(config, root, CATEGORY, run_dir)
+
+
+def test_resume_rejects_completed_checkpoint(tmp_path) -> None:
+    root = _build_root(tmp_path, n_train=4)
+    config = _config_file(tmp_path)
+    run_dir = tmp_path / "runs" / "test_exp" / CATEGORY
+    train_category(config, root, CATEGORY, run_dir)
+    with pytest.raises(TrainingError, match="没有可继续"):
+        train_category(
+            config, root, CATEGORY, run_dir,
+            resume_from=run_dir / "checkpoints" / "last.pt", existing_run=True,
+        )
+    # 原汇总不得被覆盖。
+    summary = __import__("json").loads((run_dir / "train_summary.json").read_text())
+    assert summary["steps"] == 2
 
 
 def test_resume_continues_from_checkpoint(tmp_path) -> None:
@@ -119,6 +153,9 @@ def test_resume_continues_from_checkpoint(tmp_path) -> None:
     checkpoint["epoch"] = 1
     checkpoint["completed"] = False
     checkpoint["history"] = checkpoint["history"][:1]
+    # 真实中断时 checkpoint 的累计统计也对应第 1 轮：2 步、2 次更新。
+    checkpoint["steps"] = 2
+    checkpoint["optimizer_updates"] = 2
     torch.save(checkpoint, last)
 
     resumed = train_category(
@@ -130,6 +167,12 @@ def test_resume_continues_from_checkpoint(tmp_path) -> None:
     assert final["epoch"] == 2 and final["completed"] is True
     summary = __import__("json").loads((run_dir / "train_summary.json").read_text())
     assert summary["resumed_from"].endswith("last.pt")
+    # 步数与更新数必须继承，不能被清零。
+    # 4 张图 / batch=2 -> 每 epoch 2 步；回退到第 1 轮后只补跑第 2 轮，累计仍为 4。
+    assert summary["steps"] == 4 and summary["optimizer_updates"] == 4
+    # CSV 不应出现重复 epoch 行：header + 2 epochs。
+    rows = (run_dir / "train.csv").read_text().strip().splitlines()
+    assert len(rows) == 3
 
 
 def test_resume_rejects_mismatched_config(tmp_path) -> None:
