@@ -243,3 +243,29 @@
 - 阻塞/风险：
   - 预训练权重来自网络缓存；训练时若缓存缺失且无网络，会按 §3.1 中止而非退回随机 Teacher。
 - 下一项：P2b `losses.py`（逐位置 L2 归一化特征差异 + 逐层分项损失）。
+
+## P2b — 特征匹配损失
+
+- 状态：DONE
+- 修改文件：新增 `stfpm/losses.py`、`tests/test_loss.py`；`PROGRESS.md`
+- 执行命令：
+  ```bash
+  uv run python -m pytest tests/test_loss.py -q
+  # 真实模型 + 合成输入冒烟（随机 Teacher，仅验证数学与梯度）
+  ```
+- 实际输出与产物：
+  - `tests/test_loss.py`：**12 passed**。
+  - 合成输入冒烟（随机 Teacher + 随机 Student，320×320，2 张图，AdamW lr=1e-3）：
+    初始总损失 1.7254，5 步后 1.4143；逐层均下降；Teacher 无梯度、Student 已更新。
+  - 逐层分项之和与总损失在 tensor 层面**完全相等**（`1.6095638275146484`），
+    不是近似相等。Python 浮点求和显示差异只是 `float()` 转换舍入，不是实现问题。
+- 检查结果（AGENTS.md §10）：
+  - 相同非零特征差异为 0；零向量无 NaN；正交单位向量差异为 1；
+  - 与手工「通道 L2 归一化后平方差的一半、通道求和」逐元素一致；
+  - 验证未退化为 `MSELoss(reduction="mean")`（后者会额外除以通道数）；
+  - `stfpm_loss` 对层顺序不敏感；梯度只到 Student；half 输入在 FP32 计算。
+- 配置变更及理由：无。
+- 依赖变更：无。
+- Git 提交：见 `git log --grep "Add normalised feature matching loss"`（随本记录提交）
+- 阻塞/风险：无。
+- 下一项：P2c `anomaly_map.py`（逐层插值、乘积融合、原尺寸恢复、max 评分）。
