@@ -55,7 +55,9 @@ def fuse_anomaly_maps(
         raise ValueError("layers 不能为空")
     if len(set(names)) != len(names):
         raise ValueError(f"layers 存在重复层名：{list(names)}")
-    _check_hw(input_hw, "input_hw")
+    # 规范化成 tuple：调用方可能传 list（如 config.data["image_size"]），
+    # 而 torch.Size 与 list 比较恒为 False。
+    input_hw = _check_hw(input_hw, "input_hw")
     if fusion not in ("product", "mean"):
         raise ValueError(f"fusion 只支持 product/mean，收到 {fusion!r}")
     maps = []
