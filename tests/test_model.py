@@ -237,3 +237,11 @@ def test_teacher_forward_rejects_training_mode_trunk(teacher: Teacher) -> None:
     teacher.trunk.train()
     with pytest.raises(RuntimeError, match="eval"):
         teacher(torch.randn(1, 3, *INPUT_HW))
+
+
+def test_teacher_forward_rejects_training_mode_submodule(teacher: Teacher) -> None:
+    # 直接对子模块调用 train() 不会改变 trunk.training，也必须被拦截。
+    teacher.trunk.bn1.train()
+    assert teacher.trunk.training is False
+    with pytest.raises(RuntimeError, match="eval"):
+        teacher(torch.randn(1, 3, *INPUT_HW))

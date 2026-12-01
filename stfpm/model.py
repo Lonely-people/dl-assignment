@@ -94,9 +94,10 @@ class Teacher(nn.Module):
         return self
 
     def forward(self, x: torch.Tensor) -> dict[str, torch.Tensor]:
-        # no_grad 不会阻止 BatchNorm 在 training 模式下更新 running 统计量，
-        # 因此前向时再兜底检查一次。
-        if self.trunk.training:
+        # no_grad 不会阻止 BatchNorm 在 training 模式下更新 running 统计量。
+        # 只查 trunk.training 不够：直接对子模块调用 train() 不会改变父模块状态，
+        # 因此遍历所有子模块确认都处于 eval。
+        if any(module.training for module in self.modules()):
             raise RuntimeError("Teacher 必须处于 eval()，拒绝带 BN 统计量更新的前向")
         with torch.no_grad():
             return self.trunk(x)
