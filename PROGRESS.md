@@ -378,3 +378,30 @@
   `git log --grep "Cover student training and interpolation corners in tests"`
 - 阻塞/风险：无。
 - 下一项：P3 训练器/评测器/CLI。
+
+## P3a — 可复现性、设备与环境记录
+
+- 状态：DONE
+- 修改文件：新增 `stfpm/utils.py`、`tests/test_utils.py`；`PROGRESS.md`
+- 执行命令：
+  ```bash
+  uv run python -m pytest tests/test_utils.py -q
+  uv run python -c "from stfpm.utils import collect_env; ..."
+  ```
+- 实际输出与产物：
+  - `tests/test_utils.py`：**9 passed**。
+  - 真实环境记录（`collect_env(data_root="dataset1")`）：Python 3.12.16、torch 2.9.1+cu128、
+    torchvision 0.24.1+cu128、CUDA runtime 12.8；RTX 4060 Laptop，capability (8,9)，
+    VRAM 8,186,822,656 B（7.62 GiB），驱动 595.99.02；内存 16,362,532,864 B 总量、
+    当前可用 3,077,324,800 B；数据盘剩余 29,284,704,256 B。
+- 检查结果：
+  - `set_seed` 对 random/numpy/torch 可复现；cuDNN deterministic=True、benchmark=False；
+    `use_deterministic_algorithms(warn_only=True)` 实际生效并记录在返回值中。
+  - 环境记录只读查询（`/proc/meminfo`、`/etc/os-release`、`nvidia-smi`、`shutil.disk_usage`），
+    **未新增 psutil 依赖**。
+  - JSON 写出为临时文件 + `os.replace` 原子替换。
+- 配置变更及理由：无。
+- 依赖变更：无。
+- Git 提交：见 `git log --grep "Add reproducibility and environment utilities"`
+- 阻塞/风险：可用内存只有约 2.9 GiB（低于 P0 的 4.2 GiB），P3e 内存压测会更紧张，需实测。
+- 下一项：P3b 训练器与 `scripts.train`（含 smoke 与 checkpoint/resume）。
