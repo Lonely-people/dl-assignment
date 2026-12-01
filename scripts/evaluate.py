@@ -19,6 +19,7 @@ from stfpm.config import ConfigError, load_config
 from stfpm.constants import CATEGORIES
 from stfpm.data import DataError
 from stfpm.evaluator import EvaluationError, evaluate_category
+from stfpm.locking import LockError, verify_checkpoint_manifest, verify_lock
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG = REPO_ROOT / "configs" / "stfpm.yaml"
@@ -35,6 +36,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--runs-dir", default=str(DEFAULT_RUNS_DIR))
     parser.add_argument("--device", default=None)
     parser.add_argument("--override", action="append", default=[], metavar="a.b.c=value")
+    parser.add_argument(
+        "--checkpoint-manifest",
+        action="store_true",
+        help="要求 checkpoint 与冻结清单一致（正式评价必须开启）",
+    )
     return parser
 
 
@@ -51,6 +57,12 @@ def main(argv: list[str] | None = None) -> int:
 
     categories = CATEGORIES if args.all else (args.category,)
     runs_dir = Path(args.runs_dir)
+    experiment_dir = runs_dir / args.experiment_id
+    try:
+        verify_lock(config, REPO_ROOT, experiment_dir)
+    except LockError as exc:
+        print(f"锁定校验失败：{exc}", file=sys.stderr)
+        return 2
     exit_code = 0
     for category in categories:
         run_dir = runs_dir / args.experiment_id / category
@@ -59,6 +71,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"跳过 {category}：缺少 {checkpoint}", file=sys.stderr)
             exit_code = 1
             continue
+        if args.checkpoint_manifest:
+            try:
+                verify_checkpoint_manifest(experiment_dir, category)
+            except LockError as exc:
+                print(f"[{category}] checkpoint 清单校验失败：{exc}", file=sys.stderr)
+                exit_code = 1
+                continue
         try:
             metrics = evaluate_category(
                 config,

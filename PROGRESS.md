@@ -475,3 +475,34 @@
   - 子进程指标目前通过写临时 `.npy` 传递数据；单类别 1024² 约 4 MB/张，可接受。
   - 尚未接入锁定门禁（P3d）；`evaluate` 目前不检查 `experiment_lock.json`。
 - 下一项：P3d 锁定门禁与 `run_all`（plan/lock/seal-checkpoints/evaluate/ablation）。
+
+## P3d — 锁定门禁与 run_all
+
+- 状态：DONE
+- 修改文件：新增 `stfpm/locking.py`、`scripts/run_all.py`、`tests/test_locking.py`、
+  `tests/test_run_all.py`；修改 `scripts/train.py`（`--locked`）、`scripts/evaluate.py`
+  （`--checkpoint-manifest` 与强制 lock 校验）；`PROGRESS.md`
+- 执行命令：
+  ```bash
+  uv run python -m pytest tests/test_locking.py tests/test_run_all.py -q
+  uv run python -m pytest tests/ -q
+  ```
+- 实际输出与产物：locking 9 项、run_all 4 项通过；全仓 **151 passed**。
+- 检查结果（对应 AGENTS.md §8.4 / §10“锁定机制”）：
+  - `experiment_lock.json` 记录：实验 ID、seed、训练配置哈希、最终有效配置、`metrics.py` SHA-256、
+    源码快照哈希、Git HEAD 与工作区状态、类别清单、checkpoint 规则、评测规则、各消融配置哈希。
+  - `lock` 已存在时拒绝覆盖；`--confirm-plan` 未给出时拒绝锁定（防止跳过学生确认）。
+  - `verify_lock` 会检测训练配置变更、`metrics.py` 变更、源码变更。
+  - `seal-checkpoints` 要求全部类别存在且 `completed=True`；记录每个 checkpoint 的 SHA-256。
+  - `evaluate` 无条件要求 lock；加 `--checkpoint-manifest` 时校验 checkpoint 哈希与清单一致，
+    清单被篡改（测试中改 epoch 后重存）会被拒绝。
+  - `train --locked` 与 `--smoke` 互斥；`run_all --stage train` 在未锁定时返回 2。
+  - 消融复用基线 checkpoint，写出 `config.resolved.yaml` 记录基线实验 ID、训练配置哈希、
+    消融配置哈希与基线 checkpoint 哈希。
+- 配置变更及理由：无。
+- 依赖变更：无（`run_all` 用 PyYAML，已在依赖中）。
+- Git 提交：见 `git log --grep "Add experiment locks and staged run_all"`
+- 阻塞/风险：
+  - 源码哈希覆盖 `stfpm/` 与 `scripts/`；修改注释也会使锁定失效，需在 P5 锁定前定稿。
+  - `run_all --stage ablation` 的 results 汇总留待 P7。
+- 下一项：P3e 内存压测（160×1024×1024）与子进程内存回落验证。

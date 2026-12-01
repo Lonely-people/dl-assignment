@@ -17,6 +17,7 @@ from pathlib import Path
 from stfpm.config import Config, ConfigError, load_config
 from stfpm.constants import CATEGORIES
 from stfpm.data import DataError
+from stfpm.locking import LockError, verify_lock
 from stfpm.trainer import TrainingError, train_category
 from stfpm.utils import collect_env, write_json
 
@@ -35,6 +36,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--runs-dir", default=str(DEFAULT_RUNS_DIR))
     parser.add_argument("--device", default=None)
     parser.add_argument("--smoke", action="store_true", help="固定 1 epoch 冒烟，产物标记 SMOKE_ONLY")
+    parser.add_argument(
+        "--locked",
+        action="store_true",
+        help="正式训练：要求 runs/<experiment>/experiment_lock.json 且配置一致",
+    )
     parser.add_argument("--resume", action="store_true", help="从已有的 last.pt 继续")
     parser.add_argument(
         "--override",
@@ -68,6 +74,15 @@ def main(argv: list[str] | None = None) -> int:
 
     categories = CATEGORIES if args.all else (args.category,)
     runs_dir = Path(args.runs_dir)
+    if args.locked:
+        if args.smoke:
+            print("错误：--locked 与 --smoke 不能同时使用。", file=sys.stderr)
+            return 2
+        try:
+            verify_lock(config, REPO_ROOT, runs_dir / args.experiment_id)
+        except LockError as exc:
+            print(f"锁定校验失败：{exc}", file=sys.stderr)
+            return 2
     exit_code = 0
     for category in categories:
         run_dir = resolve_run_dir(runs_dir, args.experiment_id, category)
