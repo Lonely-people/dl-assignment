@@ -31,16 +31,25 @@ def _config(tmp_path: Path):
     return load_config(str(path))
 
 
-def _fake_checkpoint(path: Path, *, completed: bool = True) -> None:
+def _fake_checkpoint(
+    path: Path,
+    *,
+    completed: bool = True,
+    experiment_id: str = "lock_test",
+    training_config_sha256: str = "",
+    teacher_source: str = "torchvision/resnet18/ResNet18_Weights.IMAGENET1K_V1",
+) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     torch.save(
         {
             "category": path.parents[2].name,
+            "experiment_id": experiment_id,
             "epoch": 1,
             "completed": completed,
             "smoke_only": False,
+            "training_config_sha256": training_config_sha256,
             "student_state_dict": {},
-            "teacher": {"source": "random/unit-test-only"},
+            "teacher": {"source": teacher_source},
         },
         path,
     )
@@ -97,35 +106,65 @@ def test_verify_lock_requires_file(tmp_path: Path) -> None:
         verify_lock(config, REPO, tmp_path / "runs" / "missing")
 
 
-def test_seal_requires_all_categories_and_completed(tmp_path: Path) -> None:
+def _locked_experiment(tmp_path: Path):
+    config = _config(tmp_path)
     experiment_dir = tmp_path / "runs" / "lock_test"
-    _fake_checkpoint(experiment_dir / "bottle" / "checkpoints" / "last.pt")
-    with pytest.raises(LockError, match="缺少可用 checkpoint"):
-        seal_checkpoints(experiment_dir, ["bottle", "carpet"])
+    write_lock(config, REPO, experiment_dir)
+    return config, experiment_dir
 
-    _fake_checkpoint(experiment_dir / "carpet" / "checkpoints" / "last.pt", completed=False)
+
+def test_seal_requires_all_categories_and_completed(tmp_path: Path) -> None:
+    config, experiment_dir = _locked_experiment(tmp_path)
+    sha = config.training_config_sha256
+    _fake_checkpoint(
+        experiment_dir / "bottle" / "checkpoints" / "last.pt", training_config_sha256=sha
+    )
+    with pytest.raises(LockError, match="缺少可用 checkpoint"):
+        seal_checkpoints(experiment_dir, ["bottle", "carpet"], config=config, repo_root=REPO)
+
+    _fake_checkpoint(
+        experiment_dir / "carpet" / "checkpoints" / "last.pt",
+        completed=False,
+        training_config_sha256=sha,
+    )
     # 未完成的 checkpoint 由 evaluator.load_checkpoint 拒绝；seal 透传该错误。
     with pytest.raises(RuntimeError, match="未完成"):
-        seal_checkpoints(experiment_dir, ["bottle", "carpet"])
+        seal_checkpoints(experiment_dir, ["bottle", "carpet"], config=config, repo_root=REPO)
+
+
+def test_seal_rejects_foreign_or_random_checkpoint(tmp_path: Path) -> None:
+    config, experiment_dir = _locked_experiment(tmp_path)
+    sha = config.training_config_sha256
+    ckpt = experiment_dir / "bottle" / "checkpoints" / "last.pt"
+    _fake_checkpoint(ckpt, training_config_sha256=sha, experiment_id="other_exp")
+    with pytest.raises(LockError, match="实验"):
+        seal_checkpoints(experiment_dir, ["bottle"], config=config, repo_root=REPO)
+    _fake_checkpoint(ckpt, training_config_sha256=sha, teacher_source="random/unit-test-only")
+    with pytest.raises(LockError, match="随机 Teacher"):
+        seal_checkpoints(experiment_dir, ["bottle"], config=config, repo_root=REPO)
 
 
 def test_checkpoint_manifest_detects_tampering(tmp_path: Path) -> None:
-    experiment_dir = tmp_path / "runs" / "lock_test"
+    config, experiment_dir = _locked_experiment(tmp_path)
+    sha = config.training_config_sha256
     checkpoint = experiment_dir / "bottle" / "checkpoints" / "last.pt"
-    _fake_checkpoint(checkpoint)
-    seal_checkpoints(experiment_dir, ["bottle"])
+    _fake_checkpoint(checkpoint, training_config_sha256=sha)
+    seal_checkpoints(experiment_dir, ["bottle"], config=config, repo_root=REPO)
     assert verify_checkpoint_manifest(experiment_dir, "bottle")
 
-    _fake_checkpoint(checkpoint)  # 重新写一个不同时间戳的 checkpoint
+    _fake_checkpoint(checkpoint, training_config_sha256=sha)  # 重写不同内容的 checkpoint
     torch.save(torch.load(checkpoint, weights_only=False) | {"epoch": 2}, checkpoint)
     with pytest.raises(LockError, match="SHA-256"):
         verify_checkpoint_manifest(experiment_dir, "bottle")
 
 
 def test_manifest_missing_category(tmp_path: Path) -> None:
-    experiment_dir = tmp_path / "runs" / "lock_test"
-    _fake_checkpoint(experiment_dir / "bottle" / "checkpoints" / "last.pt")
-    seal_checkpoints(experiment_dir, ["bottle"])
+    config, experiment_dir = _locked_experiment(tmp_path)
+    _fake_checkpoint(
+        experiment_dir / "bottle" / "checkpoints" / "last.pt",
+        training_config_sha256=config.training_config_sha256,
+    )
+    seal_checkpoints(experiment_dir, ["bottle"], config=config, repo_root=REPO)
     with pytest.raises(LockError, match="没有类别"):
         verify_checkpoint_manifest(experiment_dir, "carpet")
 
@@ -137,3 +176,23 @@ def test_lock_payload_is_json_serialisable(tmp_path: Path) -> None:
     payload = json.loads((experiment_dir / "experiment_lock.json").read_text())
     assert payload["lock_version"] == 1
     assert isinstance(payload["git"], dict)
+
+
+def test_verify_lock_rejects_eval_and_ablation_changes(tmp_path: Path) -> None:
+    import yaml
+
+    config = _config(tmp_path)
+    experiment_dir = tmp_path / "runs" / "lock_test"
+    write_lock(config, REPO, experiment_dir)
+
+    raw = yaml.safe_load((tmp_path / "cfg.yaml").read_text())
+    raw["eval"]["fusion"] = "mean"
+    (tmp_path / "eval.yaml").write_text(yaml.safe_dump(raw))
+    with pytest.raises(LockError, match="eval"):
+        verify_lock(load_config(str(tmp_path / "eval.yaml")), REPO, experiment_dir)
+
+    raw = yaml.safe_load((tmp_path / "cfg.yaml").read_text())
+    raw["ablation"][0]["categories"] = ["grid"]
+    (tmp_path / "abl.yaml").write_text(yaml.safe_dump(raw))
+    with pytest.raises(LockError, match="ablation"):
+        verify_lock(load_config(str(tmp_path / "abl.yaml")), REPO, experiment_dir)

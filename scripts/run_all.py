@@ -151,7 +151,11 @@ def _train_locked(config, data_root: str, experiment_dir: Path, device, resume: 
 def _evaluate_locked(config, data_root: str, experiment_dir: Path, device, *, manifest: bool) -> int:
     from stfpm.evaluator import evaluate_category
 
-    verify_lock(config, REPO_ROOT, experiment_dir)
+    try:
+        verify_lock(config, REPO_ROOT, experiment_dir)
+    except LockError as exc:
+        print(f"锁定校验失败：{exc}", file=sys.stderr)
+        return 2
     exit_code = 0
     for category in CATEGORIES:
         run_dir = experiment_dir / category
@@ -184,7 +188,11 @@ def _evaluate_locked(config, data_root: str, experiment_dir: Path, device, *, ma
 def _run_ablations(config, data_root: str, experiment_dir: Path, device) -> int:
     from stfpm.evaluator import evaluate_category
 
-    verify_lock(config, REPO_ROOT, experiment_dir)
+    try:
+        lock = verify_lock(config, REPO_ROOT, experiment_dir)
+    except LockError as exc:
+        print(f"锁定校验失败：{exc}", file=sys.stderr)
+        return 2
     manifest_path = experiment_dir / "checkpoint_manifest.json"
     if not manifest_path.exists():
         print("错误：消融复用基线 checkpoint，先运行 seal-checkpoints。", file=sys.stderr)
@@ -225,6 +233,7 @@ def _run_ablations(config, data_root: str, experiment_dir: Path, device) -> int:
                     device=device,
                     layers=tuple(entry["inference_layers"]),
                     fusion=entry["fusion"],
+                    ablation_config_sha256=config.ablation_config_sha256(name),
                 )
             except (EvaluationError, RuntimeError) as exc:
                 print(f"[{name}/{category}] 消融失败：{exc}", file=sys.stderr)
@@ -253,7 +262,9 @@ def main(argv: list[str] | None = None) -> int:
         return _train_locked(config, args.data_root, experiment_dir, args.device, args.resume)
     if args.stage == "seal-checkpoints":
         try:
-            path = seal_checkpoints(experiment_dir, list(CATEGORIES))
+            path = seal_checkpoints(
+                experiment_dir, list(CATEGORIES), config=config, repo_root=REPO_ROOT
+            )
         except LockError as exc:
             print(f"冻结失败：{exc}", file=sys.stderr)
             return 1

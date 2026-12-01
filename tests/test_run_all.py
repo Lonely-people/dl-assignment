@@ -107,12 +107,17 @@ def test_evaluate_stage_uses_manifest_and_lock(tmp_path: Path, monkeypatch) -> N
     )
     config = load_config(str(cfg))
     trainer.train_category(config, root, "bottle", exp / "bottle")
+    # 训练器记录的是随机 Teacher（fixture）；把 checkpoint 的来源改为正式权重，
+    # 以便验证 seal/evaluate 的正式路径（评测时再显式注入随机 Teacher）。
+    ckpt = exp / "bottle" / "checkpoints" / "last.pt"
+    payload = torch.load(ckpt, weights_only=False)
+    payload["teacher"]["source"] = "torchvision/resnet18/ResNet18_Weights.IMAGENET1K_V1"
+    torch.save(payload, ckpt)
     write_lock(config, Path(__file__).parents[1], exp)
     # 只冻结 bottle，模拟部分完成；evaluate --all 会对缺失类别失败。
-    seal_checkpoints(exp, ["bottle"])
+    seal_checkpoints(exp, ["bottle"], config=config, repo_root=Path(__file__).parents[1])
 
     # 篡改 checkpoint 后，清单校验必须拒绝。
-    ckpt = exp / "bottle" / "checkpoints" / "last.pt"
     payload = torch.load(ckpt, weights_only=False)
     payload["epoch"] = 2
     torch.save(payload, ckpt)

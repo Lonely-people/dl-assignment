@@ -119,17 +119,22 @@ def test_evaluate_category_end_to_end_on_fixture(tmp_path: Path, monkeypatch: py
         "epoch": 1,
         "smoke_only": False,
         "category": "bottle",
+        "experiment_id": config.name,
         "student_state_dict": Student().state_dict(),
         "training_config_sha256": config.training_config_sha256,
-        "teacher": {"source": RANDOM_TEACHER_SOURCE},
+        "n_train": 3,
+        "teacher": {"source": "torchvision/resnet18/ResNet18_Weights.IMAGENET1K_V1"},
     }
     ckpt_path = tmp_path / "ckpt.pt"
     torch.save(checkpoint, ckpt_path)
 
     run_dir = tmp_path / "runs" / "eval_fixture" / "bottle"
-    # checkpoint 标记为随机 Teacher，评测器会按同一来源重建，不联网。
+    # checkpoint 声明 ImageNet Teacher；不联网的 fixture 显式注入随机 Teacher。
+    from stfpm.model import Teacher
+
     metrics = evaluator.evaluate_category(
-        config, root, "bottle", ckpt_path, run_dir, device="cpu"
+        config, root, "bottle", ckpt_path, run_dir, device="cpu",
+        teacher=Teacher.random_for_test(),
     )
     assert metrics["status"] == "COMPLETED"
     assert 0.0 <= metrics["image_auroc"] <= 1.0
@@ -144,3 +149,29 @@ def test_evaluate_category_end_to_end_on_fixture(tmp_path: Path, monkeypatch: py
     saved = list((run_dir / "maps").rglob("*.npy"))
     assert len(saved) == 2
     assert np.load(saved[0]).dtype == np.float32
+
+
+def test_evaluate_rejects_random_teacher_checkpoint(tmp_path: Path) -> None:
+    import yaml
+
+    from stfpm.config import load_config
+
+    raw = yaml.safe_load((Path(__file__).parents[1] / "configs" / "stfpm.yaml").read_text())
+    raw["experiment"]["name"] = "eval_fixture"
+    cfg = tmp_path / "cfg.yaml"
+    cfg.write_text(yaml.safe_dump(raw))
+    config = load_config(str(cfg))
+    from stfpm.model import Student
+
+    checkpoint = {
+        "completed": True, "epoch": 1, "smoke_only": False, "category": "bottle",
+        "experiment_id": config.name, "student_state_dict": Student().state_dict(),
+        "training_config_sha256": config.training_config_sha256,
+        "teacher": {"source": "random/unit-test-only"},
+    }
+    path = tmp_path / "ckpt.pt"
+    torch.save(checkpoint, path)
+    from stfpm.evaluator import evaluate_category
+
+    with pytest.raises(Exception, match="随机 Teacher"):
+        evaluate_category(config, tmp_path, "bottle", path, tmp_path / "run", device="cpu")

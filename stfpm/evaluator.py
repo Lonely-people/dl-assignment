@@ -26,6 +26,7 @@ from metrics import image_auroc, pixel_auroc
 from .anomaly_map import fuse_anomaly_maps, restore_and_score
 from .config import Config
 from .data import EvalMetadata, MVTecEvalDataset, collate_eval_batch
+from .locking import verify_checkpoint_identity
 from .model import Student, Teacher, teacher_from_checkpoint
 from .utils import Timer, resolve_device, sha256_file, write_json
 
@@ -240,6 +241,7 @@ def evaluate_category(
     require_completed: bool = True,
     subprocess_timeout: float | None = None,
     teacher: Teacher | None = None,
+    ablation_config_sha256: str | None = None,
 ) -> dict[str, Any]:
     """单类别正式评测：推理 → 子进程算指标 → 写 metrics.json / prediction_index.csv。"""
     run_path = Path(run_dir)
@@ -252,6 +254,8 @@ def evaluate_category(
         raise EvaluationError(f"无法导入课程 metrics.py：{exc}") from exc
 
     checkpoint = load_checkpoint(checkpoint_path, require_completed=require_completed)
+    # 正式评测：checkpoint 必须属于当前实验与配置，且不是测试用随机 Teacher。
+    verify_checkpoint_identity(checkpoint, config, category)
     torch_device = resolve_device(device)
     eval_config = config.eval
     use_layers = tuple(layers if layers is not None else config.layers)
@@ -293,12 +297,12 @@ def evaluate_category(
         "category": category,
         "image_auroc": float(result["image_auroc"]),
         "pixel_auroc": float(result["pixel_auroc"]),
-        "n_train": None,
+        "n_train": checkpoint.get("n_train"),
         "n_test_good": counts["test_good"],
         "n_test_anomaly": counts["test_anomaly"],
         "checkpoint_sha256": sha256_file(checkpoint_path),
         "training_config_sha256": checkpoint.get("training_config_sha256"),
-        "ablation_config_sha256": None,
+        "ablation_config_sha256": ablation_config_sha256,
         "status": "COMPLETED",
         "seed": config.seed,
         "device": str(torch_device),

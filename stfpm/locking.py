@@ -74,12 +74,7 @@ def build_lock_payload(config: Config, repo_root: Path, *, include_ablations: bo
         "categories": list(CATEGORIES),
         "checkpoint_rule": config.train["checkpoint_rule"],
         "epochs": config.train["epochs"],
-        "eval_rule": {
-            "fusion": config.eval["fusion"],
-            "interpolation": config.eval["interpolation"],
-            "align_corners": config.eval["align_corners"],
-            "image_score": config.eval["image_score"],
-        },
+        "eval_rule": config.eval,
     }
     payload["ablations"] = {
         entry["name"]: {
@@ -130,16 +125,36 @@ def verify_lock(
         raise LockError("课程 metrics.py 已变化，与锁定记录不符；请重新评估是否需要显式更新锁定")
     if check_source and lock.get("source_sha256") != source_sha256(repo_root):
         raise LockError("项目源码已变化，与锁定记录不符；正式实验前请重新锁定")
+    # eval 推理规则与 ablation 定义同样属于锁定内容：锁定后改动它们会改变正式结果。
+    if lock.get("eval_rule") != config.eval:
+        raise LockError("当前 eval 推理规则与锁定文件不符；锁定后不得修改融合/插值/评分方式")
+    locked_ablations = lock.get("ablations", {})
+    current_ablations = {
+        entry["name"]: {
+            "categories": entry["categories"],
+            "inference_layers": entry["inference_layers"],
+            "fusion": entry["fusion"],
+            "reuse_baseline_checkpoint": entry["reuse_baseline_checkpoint"],
+            "ablation_config_sha256": config.ablation_config_sha256(entry["name"]),
+        }
+        for entry in config.ablations
+    }
+    if locked_ablations != current_ablations:
+        raise LockError("当前 ablation 定义与锁定文件不符；锁定后不得增删或修改消融")
     return lock
 
 
 def seal_checkpoints(
     experiment_dir: Path,
     categories: list[str],
+    *,
+    config: Config,
+    repo_root: Path,
 ) -> Path:
-    """冻结 checkpoint 清单：逐个记录 SHA-256，并要求训练已完成。"""
+    """冻结 checkpoint 清单：要求锁存在，逐类校验身份与完成状态并记录 SHA-256。"""
     from .evaluator import load_checkpoint
 
+    lock = verify_lock(config, repo_root, experiment_dir)
     entries: dict[str, Any] = {}
     missing: list[str] = []
     for category in categories:
@@ -148,6 +163,15 @@ def seal_checkpoints(
             missing.append(category)
             continue
         payload = load_checkpoint(checkpoint_path, require_completed=True)
+        if payload.get("experiment_id") != config.name:
+            raise LockError(
+                f"{category}: checkpoint 实验 {payload.get('experiment_id')!r} != {config.name!r}"
+            )
+        if payload.get("training_config_sha256") != config.training_config_sha256:
+            raise LockError(f"{category}: checkpoint 训练配置哈希与锁定不符")
+        teacher_source = payload.get("teacher", {}).get("source")
+        if teacher_source == "random/unit-test-only":
+            raise LockError(f"{category}: 拒绝冻结测试用随机 Teacher 的 checkpoint")
         entries[category] = {
             "path": str(checkpoint_path),
             "sha256": sha256_file(checkpoint_path),
@@ -158,8 +182,35 @@ def seal_checkpoints(
     if missing:
         raise LockError(f"以下类别缺少可用 checkpoint，不能冻结清单：{missing}")
     target = experiment_dir / "checkpoint_manifest.json"
-    write_json(target, {"version": 1, "categories": entries})
+    write_json(
+        target,
+        {
+            "version": 1,
+            "experiment_id": config.name,
+            "training_config_sha256": config.training_config_sha256,
+            "lock_sha256": sha256_file(experiment_dir / LOCK_FILENAME),
+            "categories": entries,
+        },
+    )
     return target
+
+
+def verify_checkpoint_identity(
+    checkpoint: dict[str, Any], config: Config, category: str
+) -> None:
+    """正式评测前校验 checkpoint 属于当前实验与锁定配置，且 Teacher 不是测试权重。"""
+    if checkpoint.get("category") != category:
+        raise LockError(
+            f"checkpoint 类别 {checkpoint.get('category')!r} != {category!r}"
+        )
+    if checkpoint.get("experiment_id") != config.name:
+        raise LockError(
+            f"checkpoint 实验 {checkpoint.get('experiment_id')!r} != {config.name!r}"
+        )
+    if checkpoint.get("training_config_sha256") != config.training_config_sha256:
+        raise LockError("checkpoint 训练配置哈希与当前锁定配置不符")
+    if checkpoint.get("teacher", {}).get("source") == "random/unit-test-only":
+        raise LockError("拒绝用测试用随机 Teacher 的 checkpoint 做正式评测")
 
 
 def verify_checkpoint_manifest(experiment_dir: Path, category: str) -> str:
@@ -168,6 +219,8 @@ def verify_checkpoint_manifest(experiment_dir: Path, category: str) -> str:
     if not manifest_path.is_file():
         raise LockError(f"缺少 checkpoint 清单 {manifest_path}")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if manifest.get("lock_sha256") != sha256_file(experiment_dir / LOCK_FILENAME):
+        raise LockError("checkpoint 清单不是由当前锁定文件生成，拒绝评测")
     entry = manifest.get("categories", {}).get(category)
     if entry is None:
         raise LockError(f"checkpoint 清单中没有类别 {category!r}")

@@ -588,3 +588,22 @@
   `steps=4`、`updates=4`、`elapsed>0`，CSV 为 header + 2 行。
 - 新增测试：`test_resume_rejects_completed_checkpoint`、续跑统计断言、`train.csv` 行数断言；
   `test_student_weights_change_and_teacher_does_not` 改为真实比较训练前后参数与 Teacher buffer。
+
+### P1-2 锁定门禁不可绕过
+
+- 实测复现：锁定后把 `eval.fusion` 改成 `mean`、把 `ablation.categories` 改成 `[grid]`，
+  `verify_lock` 均**接受**（BYPASS）；`scripts/evaluate` 的清单校验默认关闭；
+  `seal_checkpoints` 不校验 lock 存在与 checkpoint 身份。
+- 修复：
+  - `verify_lock` 比对完整 `eval` 段与 `ablation` 定义（含每个消融的 `ablation_config_sha256`）。
+  - `seal_checkpoints` 要求 lock 存在且通过 `verify_lock`；逐类校验 checkpoint 的
+    `experiment_id`、`training_config_sha256`、并拒绝 `random/unit-test-only` Teacher；
+    清单记录 lock 的 SHA-256。
+  - `verify_checkpoint_manifest` 校验清单确由当前 lock 生成。
+  - 新增 `verify_checkpoint_identity`，`evaluate_category` 正式路径强制校验 checkpoint 身份
+    并拒绝测试用随机 Teacher。
+  - `scripts.evaluate` 默认强制清单校验；`--skip-manifest` 仅供内部 fixture，且会打印警告。
+  - `run_all` 的 evaluate/ablation 捕获 `LockError` 返回 2；ablation 传入 `ablation_config_sha256`。
+- 实测验证：三种改动（eval.fusion、ablation.categories、ablation.inference_layers）现在全部被拒。
+- 新增测试：`test_verify_lock_rejects_eval_and_ablation_changes`、
+  `test_seal_rejects_foreign_or_random_checkpoint`、`test_evaluate_rejects_random_teacher_checkpoint`。
