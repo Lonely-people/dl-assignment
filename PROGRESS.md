@@ -443,3 +443,35 @@
     `13 × 50 × 0.17 ≈ 110 s`；此为单次冒烟实测外推，不是正式实测。
   - `--smoke` 目前通过 override 把 epochs 设为 1；后续 P5 锁定前需明确 smoke 与正式配置的隔离。
 - 下一项：P3c 评测器与 `scripts.evaluate`（子进程 AUROC、按 sample_id 配对 mask）。
+
+## P3c — 评测器与 evaluate CLI
+
+- 状态：DONE
+- 修改文件：新增 `stfpm/evaluator.py`、`scripts/metric_worker.py`、`scripts/evaluate.py`、
+  `tests/test_evaluation.py`；`stfpm/model.py`（新增 `teacher_from_checkpoint`）；`PROGRESS.md`
+- 执行命令：
+  ```bash
+  uv run python -m pytest tests/test_evaluation.py -q
+  uv run python -m pytest tests/ -q
+  ```
+- 实际输出与产物：
+  - `tests/test_evaluation.py`：**6 passed**；全仓 **138 passed**。
+  - 端到端 fixture（临时 16×16 数据 + 随机 Teacher checkpoint）：`metrics.json`、
+    `prediction_index.csv`（表头 + 2 样本）、`maps/*.npy`（2 个，float32）均正确产出；
+    `status=COMPLETED`，`n_test_good=1`、`n_test_anomaly=1`。
+- 检查结果：
+  - mask 只在 `predict_category` 内按 `sample_id` 调用 `dataset.load_mask`，不进入 DataLoader；
+    收集顺序与 metadata 同序，`check_complete` 校验数量与 sample_id 唯一性。
+  - 逐样本校验：异常图与 mask 形状 == 原尺寸；异常图 float32；正常图 mask 全零；异常图 mask 非全零。
+  - `pixel_auroc` 与 `image_auroc` 在独立子进程 `scripts.metric_worker` 中计算；父进程只读 JSON。
+    子进程拒绝非 float32 异常图、非 bool mask、含 NaN/Inf 的数据，失败时返回非零并报错。
+  - `load_checkpoint` 拒绝未完成训练（`completed=False`）与 `SMOKE_ONLY` checkpoint。
+  - Teacher 通过 `teacher_from_checkpoint` 按 checkpoint 记录的来源重建；仅
+    `random/unit-test-only` 使用随机 Teacher，其余强制 ImageNet 权重，避免训练/评测不一致。
+- 配置变更及理由：无。
+- 依赖变更：无。
+- Git 提交：见 `git log --grep "Add evaluator with subprocess pixel AUROC"`
+- 阻塞/风险：
+  - 子进程指标目前通过写临时 `.npy` 传递数据；单类别 1024² 约 4 MB/张，可接受。
+  - 尚未接入锁定门禁（P3d）；`evaluate` 目前不检查 `experiment_lock.json`。
+- 下一项：P3d 锁定门禁与 `run_all`（plan/lock/seal-checkpoints/evaluate/ablation）。

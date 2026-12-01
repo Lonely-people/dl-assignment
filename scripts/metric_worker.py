@@ -1,0 +1,59 @@
+"""像素 AUROC 工作进程：独立进程计算并写出结果。
+
+父进程完成推理后把 float32 异常图与 bool mask 落盘，本进程读取、调用课程
+``metrics.pixel_auroc`` 与 ``metrics.image_auroc``，写出 JSON。进程退出后像素
+内存全部归还，避免 15 类同时驻留内存。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+
+from metrics import image_auroc, pixel_auroc
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--request", required=True, help="包含图像分数与异常图/mask 路径的 JSON")
+    parser.add_argument("--output", required=True, help="结果 JSON 输出路径")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    request = json.loads(Path(args.request).read_text(encoding="utf-8"))
+    maps = [np.load(pair["map"], allow_pickle=False) for pair in request["pairs"]]
+    masks = [np.load(pair["mask"], allow_pickle=False) for pair in request["pairs"]]
+    if len(maps) != len(masks) or not maps:
+        print("错误：异常图与 mask 数量不一致或为空", file=sys.stderr)
+        return 1
+    for index, (anomaly_map, mask) in enumerate(zip(maps, masks)):
+        if anomaly_map.shape != mask.shape:
+            print(f"错误：第 {index} 对形状不一致 {anomaly_map.shape} != {mask.shape}", file=sys.stderr)
+            return 1
+        if anomaly_map.dtype != np.float32:
+            print(f"错误：第 {index} 张异常图 dtype 为 {anomaly_map.dtype}，要求 float32", file=sys.stderr)
+            return 1
+        if mask.dtype != np.bool_:
+            print(f"错误：第 {index} 张 mask dtype 为 {mask.dtype}，要求 bool", file=sys.stderr)
+            return 1
+        if not np.isfinite(anomaly_map).all():
+            print(f"错误：第 {index} 张异常图含 NaN/Inf", file=sys.stderr)
+            return 1
+    result = {
+        "category": request["category"],
+        "image_auroc": float(image_auroc(np.asarray(request["labels"]), np.asarray(request["scores"]))),
+        "pixel_auroc": float(pixel_auroc(masks, maps)),
+        "n_samples": len(maps),
+    }
+    Path(args.output).write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

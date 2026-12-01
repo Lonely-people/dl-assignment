@@ -159,3 +159,17 @@ def count_trainable_parameters(module: nn.Module) -> int:
 def build_teacher_and_student() -> tuple[Teacher, Student]:
     """构造一组 Teacher/Student；Teacher 加载并冻结 ImageNet 权重，Student 随机初始化。"""
     return Teacher.pretrained(), Student()
+
+
+def teacher_from_checkpoint(checkpoint: dict) -> Teacher:
+    """按 checkpoint 记录的来源重建 Teacher。
+
+    只有明确标记 ``random/unit-test-only`` 的 checkpoint 才重建随机 Teacher；
+    其他来源一律加载 ImageNet 预训练权重，避免评测时 Teacher 与训练不一致。
+    """
+    source = checkpoint.get("teacher", {}).get("source")
+    if source == RANDOM_TEACHER_SOURCE:
+        return Teacher.random_for_test()
+    if source != TEACHER_WEIGHT_ID:
+        raise ValueError(f"无法识别的 Teacher 来源：{source!r}")
+    return Teacher.pretrained()
