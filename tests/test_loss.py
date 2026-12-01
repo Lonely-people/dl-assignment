@@ -46,17 +46,21 @@ def test_distance_matches_manual_normalised_computation() -> None:
 
 
 def test_channel_sum_is_not_divided_by_channels() -> None:
-    # 若误用 MSELoss(mean)，结果会被除以通道数；这里通道翻倍应使差异翻倍。
+    # AGENTS.md §3.2 警告：用 0.5 * MSELoss(reduction="mean") 代替逐位置差异，
+    # 会额外除以通道数 C，使结果缩小 C 倍。正确实现必须与它不同。
     torch.manual_seed(0)
-    t_small = torch.randn(1, 4, 3, 3)
-    s_small = torch.randn(1, 4, 3, 3)
-    t_big = torch.cat([t_small, t_small], dim=1)
-    s_big = torch.cat([s_small, s_small], dim=1)
-    d_small = feature_distance(t_small, s_small)
-    d_big = feature_distance(t_big, s_big)
-    # 注意：归一化会重新缩放，因此只验证 MSELoss 口径不同而非严格倍率。
-    mse_like = F.mse_loss(t_small, s_small) / t_small.shape[1]
-    assert not torch.allclose(d_small.mean(), mse_like)
+    t = torch.randn(2, 6, 4, 4)
+    s = torch.randn(2, 6, 4, 4)
+    channels = t.shape[1]
+    t_hat = F.normalize(t, p=2, dim=1, eps=1e-12)
+    s_hat = F.normalize(s, p=2, dim=1, eps=1e-12)
+
+    ours = feature_distance(t, s).mean()
+    # 错误口径：先对通道求均值（等价于再除以 C）。
+    wrong = 0.5 * F.mse_loss(t_hat, s_hat)
+
+    assert torch.isclose(ours, channels * wrong, atol=1e-5)
+    assert not torch.isclose(ours, wrong, atol=1e-5)
 
 
 def test_stfpm_loss_sums_layers_equally_and_reports_breakdown() -> None:
@@ -108,3 +112,10 @@ def test_shape_mismatch_raises() -> None:
 def test_empty_layers_raise() -> None:
     with pytest.raises(ValueError, match="不能为空"):
         stfpm_loss({}, {}, [])
+
+
+def test_duplicate_layers_raise() -> None:
+    t = {"layer1": _rand(1, 4, 2, 2)}
+    s = {"layer1": _rand(1, 4, 2, 2, seed=1)}
+    with pytest.raises(ValueError, match="重复"):
+        stfpm_loss(t, s, ["layer1", "layer1"])

@@ -121,11 +121,81 @@ def test_build_pair_freezes_teacher_and_keeps_student_trainable(pretrained_teach
     assert count_trainable_parameters(student) < full_params
 
 
-def test_check_feature_shapes_rejects_wrong_layer_set(random_input: torch.Tensor) -> None:
+def test_check_feature_shapes_accepts_layer_subset(random_input: torch.Tensor) -> None:
+    # config 允许 model.layers 为子集；trunk 始终返回三层，校验不应因此报错。
     trunk = ResNet18Trunk().eval()
     with torch.no_grad():
         features = trunk(random_input)
-    with pytest.raises(ValueError, match="特征层不符"):
-        check_feature_shapes(features, INPUT_HW, BATCH, layers=["layer1", "layer2"])
+    check_feature_shapes(features, INPUT_HW, BATCH, layers=["layer1", "layer2"])
+    check_feature_shapes(features, INPUT_HW, BATCH, layers=iter(["layer3"]))
+
+
+def test_check_feature_shapes_rejects_bad_inputs(random_input: torch.Tensor) -> None:
+    trunk = ResNet18Trunk().eval()
+    with torch.no_grad():
+        features = trunk(random_input)
+    with pytest.raises(ValueError, match="未知层名"):
+        check_feature_shapes(features, INPUT_HW, BATCH, layers=["layer4"])
+    with pytest.raises(ValueError, match="重复"):
+        check_feature_shapes(features, INPUT_HW, BATCH, layers=["layer1", "layer1"])
     with pytest.raises(ValueError, match="320x320"):
         check_feature_shapes(features, (256, 256), BATCH)
+    with pytest.raises(ValueError, match="缺少层"):
+        check_feature_shapes({"layer1": features["layer1"]}, INPUT_HW, BATCH, layers=["layer2"])
+
+
+def test_pretrained_teacher_rejects_incomplete_state_dict(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 只给一个键的“权重”必须被拒绝，不能悄悄保留随机初始化值。
+    import stfpm.model as model_module
+
+    real = model_module.ResNet18_Weights.IMAGENET1K_V1.get_state_dict
+
+    def fake_get_state_dict(*args, **kwargs):
+        state = dict(real(*args, **kwargs))
+        return {"conv1.weight": state["conv1.weight"]}
+
+    monkeypatch.setattr(
+        model_module.ResNet18_Weights.IMAGENET1K_V1.__class__,
+        "get_state_dict",
+        lambda self, *args, **kwargs: fake_get_state_dict(*args, **kwargs),
+    )
+    with pytest.raises((RuntimeError, ValueError)):
+        Teacher.pretrained()
+
+
+def test_batch16_feature_shapes_match_contract() -> None:
+    # AGENTS.md §10 要求 batch=16 时形状不变。
+    generator = torch.Generator().manual_seed(1)
+    x = torch.randn(16, 3, *INPUT_HW, generator=generator)
+    trunk = ResNet18Trunk().eval()
+    with torch.no_grad():
+        features = trunk(x)
+    check_feature_shapes(features, INPUT_HW, 16)
+
+
+def test_parent_module_train_does_not_flip_teacher(teacher: Teacher) -> None:
+    # 真实的父子模块结构：父模块 train() 递归切换子模块，Teacher 必须挡住。
+    class Wrapper(torch.nn.Module):
+        def __init__(self, wrapped: Teacher) -> None:
+            super().__init__()
+            self.teacher = wrapped
+
+    wrapper = Wrapper(teacher)
+    wrapper.train()
+    assert not teacher.training and not teacher.trunk.training
+    # Teacher 内所有子模块都必须是 eval。
+    assert all(not m.training for m in teacher.modules())
+
+
+def test_teacher_bn_buffers_do_not_change_after_forward(teacher: Teacher) -> None:
+    before = {name: buffer.clone() for name, buffer in teacher.trunk.named_buffers()}
+    teacher(torch.randn(2, 3, 320, 320, generator=torch.Generator().manual_seed(2)))
+    after = dict(teacher.trunk.named_buffers())
+    assert all(torch.equal(before[name], after[name]) for name in before)
+
+
+def test_teacher_forward_rejects_training_mode_trunk(teacher: Teacher) -> None:
+    # no_grad 不阻止 BN 更新；训练模式下的 Teacher 前向必须被拒绝。
+    teacher.trunk.train()
+    with pytest.raises(RuntimeError, match="eval"):
+        teacher(torch.randn(1, 3, *INPUT_HW))

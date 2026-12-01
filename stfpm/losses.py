@@ -38,6 +38,8 @@ def stfpm_loss(
     layer_names = tuple(layers)
     if not layer_names:
         raise ValueError("layers 不能为空")
+    if len(set(layer_names)) != len(layer_names):
+        raise ValueError(f"layers 存在重复层名：{list(layer_names)}")
     per_layer: dict[str, torch.Tensor] = {}
     for name in layer_names:
         if name not in t_features or name not in s_features:

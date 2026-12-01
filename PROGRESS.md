@@ -284,18 +284,63 @@
   - `tests/test_anomaly_map.py`：**12 passed**；全仓 **102 passed**。
   - 随机 Teacher/Student、batch=2、320×320：融合图 `(2,1,320,320)` float32；
     恢复 1024²/700²/840²/900² 均返回对应形状的 float32 数组，score 为恢复后 max。
-  - 实测两段插值（20²→320²→64²）与一步插值（20²→64²）数值完全相同（差 0.0），
-    因此测试改为固定两段式实现本身，不再声称“可区分两种顺序”。
+  - 实测（多通道随机特征）两段插值（20²→320²→原尺寸）与一步插值（20²→原尺寸）
+    **不等价**：20→320→900 与 20→900 最大绝对差约 0.075；三层在 320² 乘积后恢复
+    900² 与各层直插 900² 再乘积最大绝对差约 0.37（最大值 5.05 vs 5.36）。先前用
+    C=1、t 全零的常数图得到的“完全相同”结论不成立，已在该阶段的测试修复中纠正。
 - 检查结果（AGENTS.md §10）：
   - 常数差异图的乘积结果可手算；三层乘积与手工乘积一致；层序不改变乘积；
   - `fusion="mean"` 为算术平均（仅预登记消融使用），`"max"` 被拒绝；
   - 插值到模型输入尺寸、`align_corners=False` 明确验证；
   - 评分取恢复原尺寸后的 max，且不做 min-max、不截断、不改 float32；
-  - 非法形状/NaN 输入被拒绝；不修改输入张量。
+  - 非法形状/NaN/Inf 输入被拒绝；不修改输入张量。
 - 配置变更及理由：无。
 - 依赖变更：无。
-- Git 提交：见 `git log --grep "Add anomaly map fusion and restored scoring"`（随本记录提交）
+- Git 提交：见 `git log --grep "Add anomaly map fusion and restored scoring"` 与
+  `git log --grep "Fix interpolation, teacher loading and layer validation"`
 - 阻塞/风险：
-  - 两段插值与一步插值在 PyTorch 下数值等价；若 P7 需要严格区分，可改用可分离核
-    推导或在报告中如实说明该等价性，不能声称实现差异。
+  - 两段式顺序是项目固定定义，且在真实原尺寸下与一步式有可测差异，报告应说明这一点。
 - 下一项：P3 训练器/评测器/CLI（人工 fixture 端到端、子进程 AUROC、内存压测）。
+
+## P2d — 评审修复（插值结论、Teacher 加载、层名校验、死代码）
+
+- 状态：DONE
+- 修改文件：`stfpm/model.py`、`stfpm/losses.py`、`stfpm/anomaly_map.py`、
+  `tests/test_model.py`、`tests/test_loss.py`、`tests/test_anomaly_map.py`、`PROGRESS.md`
+- 执行命令：
+  ```bash
+  uv run python -m pytest tests/ -q
+  # 复核插值差异
+  uv run python -c "…两段 vs 一步，20→320→900、三层乘积…"
+  uv run python -c "…Teacher.pretrained(check_hash=True, weights_only=True)…"
+  ```
+- 实际输出与产物：
+  - 全仓 `pytest`：**112 passed**（原 102 + 新增 10）。
+  - 插值复核：C=1 且 t 全零时差异图恒为 0.5（`torch.unique(d) == tensor([0.5000])`），
+    原测试因此掩盖了差异。改用多通道随机特征后，20→320→900 与 20→900 最大差
+    **0.0753**；三层乘积两段式与一步式最大差 **0.3696**（最大值 5.0475 vs 5.3564）。
+  - Teacher 加载：`get_state_dict(check_hash=True, weights_only=True)` 正常返回 102 个键；
+    构造只含 `conv1.weight` 的假权重时，`Teacher.pretrained()` 抛
+    `RuntimeError: ImageNet 权重缺少 trunk 参数：[...]`，并确认拦截发生在调用
+    `get_state_dict` 时实际传入了 `check_hash=True`。
+- 修复项（对应评审意见）：
+  1. 两段插值测试改为多通道非零三层特征 + `(900, 900)` 原尺寸，断言两段式与一步式
+     差异 > 1e-3，并严格匹配两段式参考；`PROGRESS.md` 中错误结论已更正。
+  2. `Teacher.pretrained()` 使用 `check_hash=True, weights_only=True`；加载前要求除
+     `*.num_batches_tracked` 外所有 trunk 键都存在，缺失即报错；新增 monkeypatch 测试。
+     另在 `forward` 中兜底拒绝 `trunk.training` 为 True 的前向（避免 BN 统计量被更新）。
+  3. 删除损失测试中的死变量与错误对照，改为验证 `ours == C * (0.5 * mse_loss(t̂, ŝ))`
+     且 `ours != 0.5 * mse_loss`。
+  4. `stfpm_loss` 与 `fuse_anomaly_maps` 均拒绝重复层名；新增测试。
+  5. `check_feature_shapes` 复用 `LAYER_INPUT_SHAPES`/`DEFAULT_IMAGE_SIZE`，先把
+     `layers` 物化为 tuple（支持生成器），区分未知层/重复层/缺少层错误，并允许
+     `model.layers` 子集；新增 batch=16 形状测试、父模块 `train()` 测试、BN buffer 不变测试。
+  6. `restore_and_score` 直接取 `float(array.max())`，避免 CUDA 上二次同步；
+     校验 `orig_hw`/`input_hw` 为正整数；补测 Inf。
+  7. `tests/test_anomaly_map.py` 删除未使用的 `_constant_features`，补多层不同常量差异图
+     的乘积/均值手算测试。
+- 配置变更及理由：无。
+- 依赖变更：无。
+- Git 提交：见 `git log --grep "Fix interpolation, teacher loading and layer validation"`
+- 阻塞/风险：无新增。
+- 下一项：P3 训练器/评测器/CLI。

@@ -20,6 +20,16 @@ import torch.nn.functional as F
 from .losses import feature_distance
 
 
+def _check_hw(hw: tuple[int, int], name: str) -> tuple[int, int]:
+    if (
+        not isinstance(hw, (tuple, list))
+        or len(hw) != 2
+        or not all(isinstance(v, int) and not isinstance(v, bool) and v > 0 for v in hw)
+    ):
+        raise ValueError(f"{name} 必须是 (H, W) 两个正整数，收到 {hw!r}")
+    return int(hw[0]), int(hw[1])
+
+
 def _check_same_input_hw(maps: list[torch.Tensor], input_hw: tuple[int, int]) -> None:
     for index, item in enumerate(maps):
         if item.shape[-2:] != input_hw:
@@ -43,6 +53,9 @@ def fuse_anomaly_maps(
     names = tuple(layers)
     if not names:
         raise ValueError("layers 不能为空")
+    if len(set(names)) != len(names):
+        raise ValueError(f"layers 存在重复层名：{list(names)}")
+    _check_hw(input_hw, "input_hw")
     if fusion not in ("product", "mean"):
         raise ValueError(f"fusion 只支持 product/mean，收到 {fusion!r}")
     maps = []
@@ -71,6 +84,7 @@ def restore_and_score(
     """把单张融合图恢复到原尺寸，返回 ``(float32 (H,W) 数组, max 分数)``。"""
     if one_map.ndim != 4 or one_map.shape[:2] != (1, 1):
         raise ValueError(f"one_map 必须是 [1, 1, H, W]，收到 {tuple(one_map.shape)}")
+    orig_hw = _check_hw(orig_hw, "orig_hw")
     if not torch.isfinite(one_map).all():
         raise ValueError("异常图包含 NaN/Inf，拒绝评分")
     restored = F.interpolate(
@@ -82,4 +96,4 @@ def restore_and_score(
     if not torch.isfinite(restored).all():
         raise ValueError("恢复后的异常图包含 NaN/Inf，拒绝评分")
     array = restored.cpu().numpy().astype(np.float32, copy=True)
-    return array, float(restored.max().item())
+    return array, float(array.max())

@@ -18,7 +18,7 @@ import torch.nn as nn
 import torchvision
 from torchvision.models import ResNet18_Weights
 
-from .constants import LAYERS
+from .constants import DEFAULT_IMAGE_SIZE, LAYERS, LAYER_INPUT_SHAPES
 
 # 与权重标识一起记录到 checkpoint，便于追溯教师来源。
 TEACHER_WEIGHT_ID = "torchvision/resnet18/ResNet18_Weights.IMAGENET1K_V1"
@@ -66,16 +66,21 @@ class Teacher(nn.Module):
     def pretrained(cls) -> "Teacher":
         """加载 ImageNet 预训练权重；下载失败直接抛错，不退回随机权重。"""
         trunk = ResNet18Trunk()
-        state = ResNet18_Weights.IMAGENET1K_V1.get_state_dict(progress=False)
-        # 完整 ResNet18 的权重包含 layer4/avgpool/fc，截断 trunk 不需要这些部分；
-        # torchvision 保存的权重也不含 num_batches_tracked 缓冲。以 trunk 自身的
-        # state_dict 为模板，只覆盖权重中真实提供的同名键，再严格加载。
-        merged = trunk.state_dict()
-        overwritten = [key for key in merged if key in state]
-        if not overwritten:
-            raise RuntimeError("ImageNet 权重与截断 trunk 没有任何匹配的键")
-        merged.update({key: state[key] for key in overwritten})
-        trunk.load_state_dict(merged, strict=True)
+        state = ResNet18_Weights.IMAGENET1K_V1.get_state_dict(
+            progress=False, check_hash=True, weights_only=True
+        )
+        # 完整 ResNet18 的权重包含 layer4/avgpool/fc（截断 trunk 不需要），
+        # torchvision 的权重文件也不含 num_batches_tracked（不参与前向）。
+        # 除这两类外，trunk 的每个参数/缓冲都必须由预训练权重提供，否则报错，
+        # 不能悄悄保留随机初始化值。
+        required = {
+            key for key in trunk.state_dict() if not key.endswith(".num_batches_tracked")
+        }
+        missing = sorted(required - set(state))
+        if missing:
+            raise RuntimeError(f"ImageNet 权重缺少 trunk 参数：{missing}")
+        selected = {key: state[key] for key in required}
+        trunk.load_state_dict(selected, strict=True)
         return cls(trunk, source=TEACHER_WEIGHT_ID)
 
     @classmethod
@@ -89,6 +94,10 @@ class Teacher(nn.Module):
         return self
 
     def forward(self, x: torch.Tensor) -> dict[str, torch.Tensor]:
+        # no_grad 不会阻止 BatchNorm 在 training 模式下更新 running 统计量，
+        # 因此前向时再兜底检查一次。
+        if self.trunk.training:
+            raise RuntimeError("Teacher 必须处于 eval()，拒绝带 BN 统计量更新的前向")
         with torch.no_grad():
             return self.trunk(x)
 
@@ -108,23 +117,33 @@ def check_feature_shapes(
     features: dict[str, torch.Tensor],
     input_hw: tuple[int, int],
     batch_size: int,
-    layers: Iterable[str] = LAYERS,
+    layers: Iterable[str] | None = None,
 ) -> None:
-    """校验特征层名、batch 与空间尺寸符合 ResNet18 契约。"""
-    expected = {
-        "layer1": (64, 80, 80),
-        "layer2": (128, 40, 40),
-        "layer3": (256, 20, 20),
-    }
-    if input_hw != (320, 320):
-        raise ValueError(f"形状契约只在 320x320 输入下定义，收到 {input_hw}")
-    if set(features) != set(layers):
-        raise ValueError(f"特征层不符：{sorted(features)} != {sorted(layers)}")
-    for name in layers:
+    """校验特征层名、batch 与空间尺寸符合 ResNet18 契约。
+
+    ``layers`` 可以是 ``model.layers`` 的子集（例如只训练 layer1/2）；默认校验
+    trunk 实际返回的全部三层。迭代器会被先物化为 tuple，避免被多次消耗。
+    """
+    checked = tuple(LAYERS if layers is None else layers)
+    if not checked:
+        raise ValueError("layers 不能为空")
+    if len(set(checked)) != len(checked):
+        raise ValueError(f"layers 存在重复层名：{list(checked)}")
+    unknown = set(checked) - set(LAYER_INPUT_SHAPES)
+    if unknown:
+        raise ValueError(f"未知层名 {sorted(unknown)}；可选 {list(LAYERS)}")
+    if tuple(input_hw) != DEFAULT_IMAGE_SIZE:
+        raise ValueError(
+            f"形状契约只在 {DEFAULT_IMAGE_SIZE[0]}x{DEFAULT_IMAGE_SIZE[1]} 输入下定义，收到 {input_hw}"
+        )
+    missing = [name for name in checked if name not in features]
+    if missing:
+        raise ValueError(f"特征中缺少层 {missing}；实际提供 {sorted(features)}")
+    for name in checked:
         feature = features[name]
         if feature.ndim != 4:
             raise ValueError(f"{name} 必须是 4 维张量，收到 {tuple(feature.shape)}")
-        channels, height, width = expected[name]
+        channels, height, width = LAYER_INPUT_SHAPES[name]
         if feature.shape != (batch_size, channels, height, width):
             raise ValueError(
                 f"{name} 形状 {tuple(feature.shape)} != "
