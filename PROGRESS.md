@@ -269,3 +269,33 @@
 - Git 提交：见 `git log --grep "Add normalised feature matching loss"`（随本记录提交）
 - 阻塞/风险：无。
 - 下一项：P2c `anomaly_map.py`（逐层插值、乘积融合、原尺寸恢复、max 评分）。
+
+## P2c — 异常图融合、原尺寸恢复与评分
+
+- 状态：DONE
+- 修改文件：新增 `stfpm/anomaly_map.py`、`tests/test_anomaly_map.py`；`PROGRESS.md`
+- 执行命令：
+  ```bash
+  uv run python -m pytest tests/test_anomaly_map.py -q
+  uv run python -m pytest tests/ -q
+  # 真实模型特征上的异常图冒烟（随机 Teacher，仅验证形状/数值链路）
+  ```
+- 实际输出与产物：
+  - `tests/test_anomaly_map.py`：**12 passed**；全仓 **102 passed**。
+  - 随机 Teacher/Student、batch=2、320×320：融合图 `(2,1,320,320)` float32；
+    恢复 1024²/700²/840²/900² 均返回对应形状的 float32 数组，score 为恢复后 max。
+  - 实测两段插值（20²→320²→64²）与一步插值（20²→64²）数值完全相同（差 0.0），
+    因此测试改为固定两段式实现本身，不再声称“可区分两种顺序”。
+- 检查结果（AGENTS.md §10）：
+  - 常数差异图的乘积结果可手算；三层乘积与手工乘积一致；层序不改变乘积；
+  - `fusion="mean"` 为算术平均（仅预登记消融使用），`"max"` 被拒绝；
+  - 插值到模型输入尺寸、`align_corners=False` 明确验证；
+  - 评分取恢复原尺寸后的 max，且不做 min-max、不截断、不改 float32；
+  - 非法形状/NaN 输入被拒绝；不修改输入张量。
+- 配置变更及理由：无。
+- 依赖变更：无。
+- Git 提交：见 `git log --grep "Add anomaly map fusion and restored scoring"`（随本记录提交）
+- 阻塞/风险：
+  - 两段插值与一步插值在 PyTorch 下数值等价；若 P7 需要严格区分，可改用可分离核
+    推导或在报告中如实说明该等价性，不能声称实现差异。
+- 下一项：P3 训练器/评测器/CLI（人工 fixture 端到端、子进程 AUROC、内存压测）。
