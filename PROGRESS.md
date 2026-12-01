@@ -506,3 +506,36 @@
   - 源码哈希覆盖 `stfpm/` 与 `scripts/`；修改注释也会使锁定失效，需在 P5 锁定前定稿。
   - `run_all --stage ablation` 的 results 汇总留待 P7。
 - 下一项：P3e 内存压测（160×1024×1024）与子进程内存回落验证。
+
+## P3e — 内存压测与子进程回落
+
+- 状态：DONE（压测完成；结论：**必须分块**，分块实现待 P5 锁定前完成）
+- 修改文件：新增 `scripts/memory_bench.py`、`tests/test_memory.py`；`PROGRESS.md`
+- 执行命令：
+  ```bash
+  uv run python -m scripts.memory_bench     # 160 x 1024 x 1024
+  uv run python -m pytest tests/test_memory.py -q
+  ```
+- 实际输出与产物：
+  - 完整压测：160 x 1024 x 1024，峰值 RSS **7878 MiB**，当时可用 **8253 MiB**，
+    peak/available **95.5%**，父进程 RSS 变化 **-19.4 MiB**（子进程退出后回落），
+    `chunking_needed=True`。
+  - 真实 evaluator 子进程路径（160 张 1024²、正负混合、逐张 .npy 读入）：pixel AUROC
+    计算成功，耗时 **85 秒**，父进程峰值 1352 MiB —— 说明内存压力集中在 worker 子进程内部。
+  - `tests/test_memory.py`：**2 passed**。
+- 检查结果：
+  - 父进程在子进程退出后 RSS 回落（`parent_memory_recovered=True`），满足 §4.4 的子进程隔离要求。
+  - `sklearn.roc_auc_score` 在 1.68 亿像素上本身约需 7.8 GiB（排序/去重临时量），
+    即使预分配 float32+bool 也只有约 0.8 GiB 常驻；因此单纯“改数据结构”无法降低峰值。
+  - 原型验证：按分数 uint32 位模式分块统计正/负计数，再按“严格低于 + 并列一半”合并，
+    在 20 万像素上与 `sklearn.roc_auc_score` **完全相等**（差异 0.0）；但尚未接入生产路径。
+- 配置变更及理由：无。
+- 依赖变更：无。
+- Git 提交：见 `git log --grep "Add memory benchmark for pixel AUROC"`
+- 阻塞/风险（**需学生决定**）：
+  - 课程 `metrics.py` 必须原样调用；若改用等价分块合并，需在 `docs/EXPERIMENT_PLAN.md`
+    登记、用真实数据验证与课程函数一致、且不改变指标定义，然后才可在正式评测使用。
+  - 当前 `scripts.metric_worker` 仍直接调用课程 `pixel_auroc`；15 类逐类子进程运行，
+    单类最大约为 160 x 1024² 规模，存在 OOM 风险。计划 P5 前实现分块 worker 并对比验证。
+  - 备选：按缺陷类型分块（§4.4 允许的等价做法），或申请增加内存。
+- 下一项：P3f 端到端 fixture 冒烟（train -> lock -> seal -> evaluate -> summarize 全链路）。
