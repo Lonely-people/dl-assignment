@@ -99,8 +99,10 @@ def stage_lock(config, experiment_dir: Path, *, confirmed: bool) -> int:
 
 
 def _train_locked(config, data_root: str, experiment_dir: Path, device, resume: bool) -> int:
+    from stfpm.config import dump_resolved
     from stfpm.data import DataError
     from stfpm.trainer import train_category
+    from stfpm.utils import collect_env, write_json
 
     try:
         verify_lock(config, REPO_ROOT, experiment_dir)
@@ -120,6 +122,12 @@ def _train_locked(config, data_root: str, experiment_dir: Path, device, resume: 
             exit_code = 1
             continue
         try:
+            run_dir.mkdir(parents=True, exist_ok=True)
+            # §7.3：每个类别目录都应有最终有效配置与环境记录。
+            if not (run_dir / "config.resolved.yaml").exists():
+                dump_resolved(config, str(run_dir / "config.resolved.yaml"))
+            if not (run_dir / "env.json").exists():
+                write_json(run_dir / "env.json", collect_env(data_root=data_root))
             train_category(
                 config,
                 data_root,

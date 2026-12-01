@@ -93,6 +93,10 @@ def main(argv: list[str] | None = None) -> int:
             continue
         try:
             run_dir.mkdir(parents=True, exist_ok=True)
+            if not (run_dir / "config.resolved.yaml").exists():
+                from stfpm.config import dump_resolved
+
+                dump_resolved(config, str(run_dir / "config.resolved.yaml"))
             if not (run_dir / "env.json").exists():
                 write_json(run_dir / "env.json", collect_env(data_root=args.data_root))
             result = train_category(

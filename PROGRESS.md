@@ -539,3 +539,31 @@
     单类最大约为 160 x 1024² 规模，存在 OOM 风险。计划 P5 前实现分块 worker 并对比验证。
   - 备选：按缺陷类型分块（§4.4 允许的等价做法），或申请增加内存。
 - 下一项：P3f 端到端 fixture 冒烟（train -> lock -> seal -> evaluate -> summarize 全链路）。
+
+## P3f — 端到端 fixture 冒烟
+
+- 状态：DONE
+- 修改文件：`scripts/run_all.py`、`scripts/train.py`（补齐 `config.resolved.yaml` 与 `env.json`）；
+  `PROGRESS.md`
+- 执行命令（fixture：临时 32×32 的 bottle 数据，随机 Teacher，1 epoch）：
+  ```bash
+  # 依次：plan -> lock(无确认，应拒绝) -> lock --confirm-plan -> train -> seal -> evaluate
+  ```
+- 实际输出与产物：
+  - `plan` 返回 0，写出 `experiment_plan.json`（`AWAITING_STUDENT_CONFIRMATION`）。
+  - `lock` 无 `--confirm-plan` 返回 **2**（拒绝）；加确认后返回 0 并自检通过。
+  - `train` 未锁定前返回 2；锁定后 bottle 训练 1 epoch、3 步完成。
+  - `seal-checkpoints` 只冻结 bottle 成功，`verify_checkpoint_manifest` 返回其 SHA-256。
+  - `evaluate`（CPU）产出 `metrics.json`、`prediction_index.csv`（表头 + 2 样本）、
+    `maps/`、`subprocess/`；`status=COMPLETED`，Image AUROC 0.5（fixture 仅 1 正 1 负）、
+    Pixel AUROC 0.8801。
+- 检查结果：
+  - 发现并修复：`run_all --stage train` 与 `scripts.train` 原先只写 `train.csv`/`train_summary.json`，
+    缺少 §7.3 要求的 `config.resolved.yaml` 与 `env.json`；已补齐（仅在缺失时写，避免覆盖降级）。
+- 配置变更及理由：无。
+- 依赖变更：无。
+- Git 提交：见 `git log --grep "Write resolved config and env record for each category"`
+- 阻塞/风险：
+  - 真正的 15 类正式流程（P5 之后）尚未运行；本阶段只验证门禁与产物链路。
+  - 尚未实现 `scripts.summarize` 与 `scripts.visualize`（P7/P8）。
+- 下一项：P4 本地 bottle 正式 smoke（真实 209 张、batch 16/32 显存与耗时实测，锁定 batch size）。
