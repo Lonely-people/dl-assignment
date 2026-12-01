@@ -82,7 +82,8 @@ def test_stfpm_loss_is_insensitive_to_layer_order() -> None:
 
 
 def test_stfpm_loss_gradient_reaches_student_only() -> None:
-    t = {"layer1": _rand(1, 4, 3, 3, seed=11).requires_grad_(False)}
+    # t 也要求梯度：若 feature_distance 漏掉 t.detach()，这里会暴露。
+    t = {"layer1": _rand(1, 4, 3, 3, seed=11).requires_grad_(True)}
     s = {"layer1": _rand(1, 4, 3, 3, seed=12).requires_grad_(True)}
     total, _ = stfpm_loss(t, s, ["layer1"])
     total.backward()

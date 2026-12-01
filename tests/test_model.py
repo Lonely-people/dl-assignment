@@ -146,21 +146,59 @@ def test_check_feature_shapes_rejects_bad_inputs(random_input: torch.Tensor) -> 
 
 def test_pretrained_teacher_rejects_incomplete_state_dict(monkeypatch: pytest.MonkeyPatch) -> None:
     # 只给一个键的“权重”必须被拒绝，不能悄悄保留随机初始化值。
+    # 伪造张量，不触发真实权重下载，离线也能运行。
     import stfpm.model as model_module
 
-    real = model_module.ResNet18_Weights.IMAGENET1K_V1.get_state_dict
+    seen: dict = {}
 
-    def fake_get_state_dict(*args, **kwargs):
-        state = dict(real(*args, **kwargs))
-        return {"conv1.weight": state["conv1.weight"]}
+    def fake_get_state_dict(self, *args, **kwargs):
+        seen.update(kwargs)
+        return {"conv1.weight": torch.zeros(64, 3, 7, 7)}
 
     monkeypatch.setattr(
         model_module.ResNet18_Weights.IMAGENET1K_V1.__class__,
         "get_state_dict",
-        lambda self, *args, **kwargs: fake_get_state_dict(*args, **kwargs),
+        fake_get_state_dict,
     )
-    with pytest.raises((RuntimeError, ValueError)):
+    with pytest.raises(RuntimeError, match="缺少 trunk 参数"):
         Teacher.pretrained()
+    # 加载必须校验文件哈希并以 weights_only 读取。
+    assert seen.get("check_hash") is True
+    assert seen.get("weights_only") is True
+
+
+def test_student_backward_step_changes_weights() -> None:
+    # AGENTS.md §10“Student 更新”：真实前向/反向/一步优化器后权重变化。
+    from stfpm.losses import stfpm_loss
+
+    teacher = Teacher.random_for_test()
+    student = Student()
+    optimizer = torch.optim.AdamW(student.parameters(), lr=1e-3)
+    x = torch.randn(2, 3, *INPUT_HW, generator=torch.Generator().manual_seed(7))
+
+    teacher_before = {name: buf.clone() for name, buf in teacher.trunk.named_buffers()}
+    student_before = {name: p.detach().clone() for name, p in student.named_parameters()}
+
+    t_features = teacher(x)
+    s_features = student(x)
+    # Teacher 与 Student 层名和形状必须完全一致。
+    assert tuple(t_features) == tuple(s_features) == LAYERS
+    for name in LAYERS:
+        assert t_features[name].shape == s_features[name].shape
+
+    total, per_layer = stfpm_loss(t_features, s_features, LAYERS)
+    assert torch.isfinite(total)
+    optimizer.zero_grad(set_to_none=True)
+    total.backward()
+    for name, parameter in student.named_parameters():
+        assert parameter.grad is not None and torch.isfinite(parameter.grad).all()
+    optimizer.step()
+
+    changed = [name for name, p in student.named_parameters() if not torch.equal(p, student_before[name])]
+    assert changed, "一步优化后 Student 至少应有一组参数发生变化"
+    # Teacher 参数与 BN buffer 在整轮更新前后完全不变。
+    assert all(torch.equal(buf, teacher_before[name]) for name, buf in teacher.trunk.named_buffers())
+    assert all(p.grad is None for p in teacher.parameters())
 
 
 def test_batch16_feature_shapes_match_contract() -> None:

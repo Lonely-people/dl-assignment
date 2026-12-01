@@ -143,6 +143,14 @@ def test_fusion_rejects_duplicate_layers_and_bad_hw() -> None:
         fuse_anomaly_maps(t, s, ["layer1"], input_hw=(2,))
 
 
+def test_fusion_accepts_list_input_hw() -> None:
+    # config.data["image_size"] 是 list；不能因 tuple/list 类型差异误报尺寸不符。
+    t = {"layer3": torch.zeros(1, 2, 20, 20)}
+    s = {"layer3": torch.ones(1, 2, 20, 20)}
+    fused = fuse_anomaly_maps(t, s, ["layer3"], input_hw=[320, 320])
+    assert fused.shape == (1, 1, 320, 320)
+
+
 def test_restore_does_not_mutate_input() -> None:
     one_map = torch.rand(1, 1, 4, 4, generator=torch.Generator().manual_seed(4))
     before = one_map.clone()
@@ -193,3 +201,35 @@ def test_two_stage_resize_reference_on_constant_map() -> None:
     array, score = restore_and_score(one_map, (320, 320))
     assert np.allclose(array, 0.25)
     assert score == pytest.approx(0.25)
+
+
+def test_first_stage_interpolation_uses_align_corners_false() -> None:
+    # 第一阶段（各层 -> 模型输入尺寸）也必须 align_corners=False。
+    # 用真实金字塔尺寸 80/40/20 -> 320 的多通道随机特征：True/False 差异显著。
+    generator = torch.Generator().manual_seed(6)
+    layers = ("layer1", "layer2", "layer3")
+    shapes = {"layer1": 80, "layer2": 40, "layer3": 20}
+    t = {name: torch.randn(1, 4, shapes[name], shapes[name], generator=generator) for name in layers}
+    s = {name: torch.randn(1, 4, shapes[name], shapes[name], generator=generator) for name in layers}
+
+    def manual(align_corners: bool) -> torch.Tensor:
+        return torch.stack(
+            [
+                F.interpolate(
+                    feature_distance(t[name], s[name]),
+                    size=(320, 320),
+                    mode="bilinear",
+                    align_corners=align_corners,
+                )
+                for name in layers
+            ],
+            dim=0,
+        ).prod(dim=0)
+
+    reference_false = manual(False)
+    reference_true = manual(True)
+    assert float((reference_false - reference_true).abs().max()) > 1e-3
+
+    fused = fuse_anomaly_maps(t, s, layers, input_hw=(320, 320))
+    assert torch.allclose(fused, reference_false, atol=1e-7)
+    assert not torch.allclose(fused, reference_true, atol=1e-7)
