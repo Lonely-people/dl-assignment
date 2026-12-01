@@ -296,8 +296,7 @@
   - 非法形状/NaN/Inf 输入被拒绝；不修改输入张量。
 - 配置变更及理由：无。
 - 依赖变更：无。
-- Git 提交：见 `git log --grep "Add anomaly map fusion and restored scoring"` 与
-  `git log --grep "Fix interpolation, teacher loading and layer validation"`
+- Git 提交：见 `git log --grep "Add anomaly map fusion and restored scoring"`（P2d/P2e 的后续修复各自独立提交，见对应小节）
 - 阻塞/风险：
   - 两段式顺序是项目固定定义，且在真实原尺寸下与一步式有可测差异，报告应说明这一点。
 - 下一项：P3 训练器/评测器/CLI（人工 fixture 端到端、子进程 AUROC、内存压测）。
@@ -315,7 +314,7 @@
   uv run python -c "…Teacher.pretrained(check_hash=True, weights_only=True)…"
   ```
 - 实际输出与产物：
-  - 全仓 `pytest`：**112 passed**（原 102 + 新增 10）。
+  - 全仓 `pytest`：P2d 当时 **112 passed**；P2e 完成后 **116 passed**。
   - 插值复核：C=1 且 t 全零时差异图恒为 0.5（`torch.unique(d) == tensor([0.5000])`），
     原测试因此掩盖了差异。改用多通道随机特征后，20→320→900 与 20→900 最大差
     **0.0753**；三层乘积两段式与一步式最大差 **0.3696**（最大值 5.0475 vs 5.3564）。
@@ -328,7 +327,7 @@
      差异 > 1e-3，并严格匹配两段式参考；`PROGRESS.md` 中错误结论已更正。
   2. `Teacher.pretrained()` 使用 `check_hash=True, weights_only=True`；加载前要求除
      `*.num_batches_tracked` 外所有 trunk 键都存在，缺失即报错；新增 monkeypatch 测试。
-     另在 `forward` 中兜底拒绝 `trunk.training` 为 True 的前向（避免 BN 统计量被更新）。
+     （`forward` 的兜底检查在 P2e 进一步收紧为遍历所有子模块。）
   3. 删除损失测试中的死变量与错误对照，改为验证 `ours == C * (0.5 * mse_loss(t̂, ŝ))`
      且 `ours != 0.5 * mse_loss`。
   4. `stfpm_loss` 与 `fuse_anomaly_maps` 均拒绝重复层名；新增测试。
@@ -343,4 +342,39 @@
 - 依赖变更：无。
 - Git 提交：见 `git log --grep "Fix interpolation, teacher loading and layer validation"`
 - 阻塞/风险：无新增。
+- 下一项：P3 训练器/评测器/CLI。
+
+## P2e — 审查修复（类型契约、Student 联调测试、align_corners 覆盖、兜底检查）
+
+- 状态：DONE
+- 修改文件：`stfpm/anomaly_map.py`、`stfpm/model.py`、`tests/test_anomaly_map.py`、
+  `tests/test_model.py`、`tests/test_loss.py`、`PROGRESS.md`
+- 执行命令：
+  ```bash
+  uv run python -m pytest tests/ -q
+  # 逐项复现：list input_hw、align_corners True/False 差异、bn1.train() 绕过
+  ```
+- 修复项（对应 Hydrogen 审查，已逐项实测核实）：
+  1. `fuse_anomaly_maps` 现在使用 `_check_hw` 的返回值规范化 `input_hw`；此前传
+     `list`（如 `config.data["image_size"]`）会因 `torch.Size != list` 误报尺寸不符。
+     新增 `test_fusion_accepts_list_input_hw`。
+  2. 新增 `test_student_backward_step_changes_weights`：随机 Teacher + Student，
+     `stfpm_loss` → `backward` → AdamW `step`，断言 Student 权重真实变化、梯度有限、
+     Teacher 参数与 BN buffer 完全不变，且 Teacher/Student 层名与形状一致。
+  3. 收紧 `test_pretrained_teacher_rejects_incomplete_state_dict`：用伪造张量，
+     不再触发真实权重下载；断言 `check_hash=True`、`weights_only=True` 实际传入。
+  4. 新增 `test_first_stage_interpolation_uses_align_corners_false`：用 80/40/20→320
+     的金字塔特征，先证明 True/False 差异 > 1e-3，再断言实现匹配 False。
+  5. `Teacher.forward` 兜底改为 `any(m.training for m in self.modules())`；此前只查
+     `trunk.training`，`trunk.bn1.train()` 可绕过并改写 BN 统计量（已复现）。
+  6. `test_stfpm_loss_gradient_reaches_student_only` 中 `t` 改为 `requires_grad_(True)`，
+     使 `t.detach()` 契约真正受保护。
+- 未采纳：审查报告第 7 条（PROGRESS 提交不存在）是临时审查 worktree 的 detached
+  HEAD 假象；真实仓库 P2 的 4 个提交均在 `git log` 中。仅保留 P2c 自身提交引用这一
+  格式微调（本记录）。
+- 配置变更及理由：无。
+- 依赖变更：无。
+- Git 提交：见 `git log --grep "Fix anomaly map input size normalisation"` 与
+  `git log --grep "Cover student training and interpolation corners in tests"`
+- 阻塞/风险：无。
 - 下一项：P3 训练器/评测器/CLI。
