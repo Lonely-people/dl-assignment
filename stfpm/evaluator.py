@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -178,6 +179,7 @@ def run_pixel_auroc_subprocess(
     *,
     python: str | None = None,
     timeout: float | None = None,
+    saved_maps_dir: Path | None = None,
 ) -> dict[str, Any]:
     """把像素数组写入磁盘，在独立子进程中计算 pixel AUROC 与 image AUROC。
 
@@ -187,13 +189,23 @@ def run_pixel_auroc_subprocess(
     maps_dir = output_dir / "pixel_maps"
     masks_dir = output_dir / "pixel_masks"
     index: list[dict[str, Any]] = []
-    for meta, anomaly_map, mask in zip(prediction.metadata, prediction.maps, prediction.masks):
+    # 若推理阶段已写出原始异常图（save_raw_maps），直接复用，避免再存一份副本。
+    reuse_from = saved_maps_dir if saved_maps_dir is not None else None
+    # 以 metadata 为唯一驱动：maps 可能已被调用方提前释放（复用磁盘上的 maps）。
+    for position, (meta, mask) in enumerate(zip(prediction.metadata, prediction.masks)):
+        if reuse_from is not None:
+            relative = Path(meta.sample_id).relative_to(prediction.category)
+            map_path = reuse_from / relative.with_suffix(".npy")
+            if not map_path.is_file():
+                raise EvaluationError(f"复用的异常图不存在：{map_path}")
+        else:
+            safe = meta.sample_id.replace("/", "__")
+            map_path = maps_dir / f"{safe}.npy"
+            map_path.parent.mkdir(parents=True, exist_ok=True)
+            np.save(map_path, np.ascontiguousarray(prediction.maps[position], dtype=np.float32))
         safe = meta.sample_id.replace("/", "__")
-        map_path = maps_dir / f"{safe}.npy"
         mask_path = masks_dir / f"{safe}.npy"
-        map_path.parent.mkdir(parents=True, exist_ok=True)
         mask_path.parent.mkdir(parents=True, exist_ok=True)
-        np.save(map_path, np.ascontiguousarray(anomaly_map, dtype=np.float32))
         np.save(mask_path, np.ascontiguousarray(mask, dtype=bool))
         index.append({"map": str(map_path), "mask": str(mask_path)})
     request = {
@@ -214,18 +226,27 @@ def run_pixel_auroc_subprocess(
         "--output",
         str(result_path),
     ]
-    completed = subprocess.run(
-        command,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        check=False,
-    )
-    if completed.returncode != 0:
-        raise EvaluationError(
-            f"像素 AUROC 子进程失败（exit {completed.returncode}）：{completed.stderr.strip()[-2000:]}"
+    repo_root = Path(__file__).resolve().parents[1]
+    try:
+        completed = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+            # 子进程需从仓库根导入 stfpm/scripts/metrics。
+            cwd=repo_root,
         )
-    return json.loads(result_path.read_text(encoding="utf-8"))
+        if completed.returncode != 0:
+            raise EvaluationError(
+                f"像素 AUROC 子进程失败（exit {completed.returncode}）："
+                f"{completed.stderr.strip()[-2000:]}"
+            )
+        return json.loads(result_path.read_text(encoding="utf-8"))
+    finally:
+        # 临时像素副本用完即删，避免每类额外占用数 GiB 磁盘。
+        shutil.rmtree(maps_dir, ignore_errors=True)
+        shutil.rmtree(masks_dir, ignore_errors=True)
 
 
 def evaluate_category(
@@ -289,7 +310,17 @@ def evaluate_category(
     inference_seconds = timer.stop("inference")
 
     timer.start("metrics")
-    result = run_pixel_auroc_subprocess(prediction, run_path / "subprocess", timeout=subprocess_timeout)
+    # 若已保存原始异常图，worker 直接从磁盘读取；此时先释放父进程内存副本，
+    # 避免子进程峰值期间父进程仍占用全类像素。
+    reuse_dir = map_dir if map_dir is not None else None
+    if reuse_dir is not None:
+        prediction.maps.clear()
+    result = run_pixel_auroc_subprocess(
+        prediction,
+        run_path / "subprocess",
+        timeout=subprocess_timeout,
+        saved_maps_dir=reuse_dir,
+    )
     metrics_seconds = timer.stop("metrics")
 
     metrics_payload: dict[str, Any] = {

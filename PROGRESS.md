@@ -607,3 +607,21 @@
 - 实测验证：三种改动（eval.fusion、ablation.categories、ablation.inference_layers）现在全部被拒。
 - 新增测试：`test_verify_lock_rejects_eval_and_ablation_changes`、
   `test_seal_rejects_foreign_or_random_checkpoint`、`test_evaluate_rejects_random_teacher_checkpoint`。
+
+### P1-3 评测内存与磁盘（方案 A）
+
+- 实测已复现的问题：父进程在子进程运行期间仍持有全类像素；`subprocess/pixel_maps/`
+  与 `maps/` 重复且不清理（15 类约多占 7.5 GiB）；worker 全量调用课程函数，
+  160×1024² 峰值 7878 MiB（可用 8253 MiB）。
+- 修复：
+  - 子进程 `subprocess.run(..., cwd=repo_root)`；从仓库外调用不再 ModuleNotFoundError。
+  - 临时 `pixel_maps/`、`pixel_masks/` 在 `finally` 中删除；保留 `request.json`、`result.json`。
+  - 若 `save_raw_maps=true`，worker 直接复用 `maps/`，父进程在子进程启动前清空内存副本。
+  - worker 改用 `stfpm/pixel_auroc.py` 的精确分块实现（方案 A）。
+- 实测验证：
+  - 等价性：随机/并列/chunk 大小全部逐位相等（`tests/test_pixel_auroc.py` 20 项）；
+    真实 mask 抽样 6 类约 48M 像素全部严格相等。
+  - 峰值内存：160×1024×1024 从 **7878 MiB → 1435 MiB**（逐张读入），耗时约 72.5 s。
+  - 跨目录调用成功；临时像素目录被清理；`request.json`/`result.json` 保留。
+- 文档：新增 `docs/EXPERIMENT_PLAN.md`，登记分块实现与等价性验证，指标定义不变。
+- 风险：锁定前会用课程 `pixel_auroc` 对真实评测数据再复算一次核对。

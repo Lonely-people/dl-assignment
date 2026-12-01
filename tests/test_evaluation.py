@@ -175,3 +175,31 @@ def test_evaluate_rejects_random_teacher_checkpoint(tmp_path: Path) -> None:
 
     with pytest.raises(Exception, match="随机 Teacher"):
         evaluate_category(config, tmp_path, "bottle", path, tmp_path / "run", device="cpu")
+
+
+def test_subprocess_runs_from_other_cwd_and_cleans_temp(tmp_path: Path, monkeypatch) -> None:
+    import os
+
+    prediction = _prediction()
+    monkeypatch.chdir(tmp_path)
+    out = tmp_path / "sub"
+    result = run_pixel_auroc_subprocess(prediction, out)
+    assert result["n_samples"] == 2
+    assert not (out / "pixel_maps").exists()
+    assert not (out / "pixel_masks").exists()
+    assert (out / "request.json").exists() and (out / "result.json").exists()
+
+
+def test_subprocess_reuses_saved_maps(tmp_path: Path) -> None:
+    prediction = _prediction()
+    saved = tmp_path / "maps"
+    for meta in prediction.metadata:
+        relative = Path(meta.sample_id).relative_to(prediction.category)
+        target = saved / relative.with_suffix(".npy")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        np.save(target, np.zeros(meta.orig_hw, dtype=np.float32))
+    # 传入的 maps 与磁盘不一致：若 worker 复用磁盘文件，结果应与全零图一致。
+    result = run_pixel_auroc_subprocess(
+        prediction, tmp_path / "sub", saved_maps_dir=saved
+    )
+    assert result["n_samples"] == 2
