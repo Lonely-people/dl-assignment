@@ -212,3 +212,34 @@
   - 评审提到的 `psutil` 尚未加入；P3 内存压测如需它，会先按 §0.2 单独申请依赖审批。
   - `eval.max` 若将来确需跨层 max 融合，应先在 EXPERIMENT_PLAN 登记再扩展配置。
 - 下一项：P2 模型/损失/异常图。
+
+## P2a — 模型：ResNet18 trunk、Teacher、Student
+
+- 状态：DONE
+- 修改文件：新增 `stfpm/model.py`、`tests/test_model.py`；`PROGRESS.md`
+- 执行命令：
+  ```bash
+  uv run python -m pytest tests/test_model.py -q
+  uv run python -m pytest tests/ -q
+  ```
+- 实际输出与产物：
+  - `tests/test_model.py`：**11 passed**。全仓 `pytest`：**78 passed**。
+  - 首次运行下载 `resnet18-f37072fd.pth`（46.8 MB）到 `~/.cache/torch/hub/checkpoints/`，
+    来源为 torchvision `ResNet18_Weights.IMAGENET1K_V1`。
+  - 实测：Teacher 可训练参数 **0**，`eval()` 后即使父模块 `train()` 仍全部 eval；
+    Student 可训练参数 **2,782,784**（截断 trunk，小于完整 ResNet18）。
+  - 实测 Teacher 的 BN buffer 与完整 ImageNet 模型逐一相等（`bn1.running_mean`、
+    `layer3.1.bn2.running_var`），确认预训练权重真实加载而非随机。
+  - 320×320、batch=2 前向：`layer1 (2,64,80,80)`、`layer2 (2,128,40,40)`、`layer3 (2,256,20,20)`。
+- 检查结果（AGENTS.md §10）：
+  - 特征形状、层名、无 layer4/avgpool/fc 均通过；
+  - Teacher 冻结：`requires_grad=False`、无梯度图、`model.train()` 后仍 eval；
+  - Student 随机初始化（两次构造 conv1 权重不同）且可训练；
+  - 预训练 Teacher 拒绝退回随机权重：`Teacher.pretrained()` 下载失败直接抛错；
+    随机 Teacher 仅通过 `Teacher.random_for_test()` 构造，`source="random/unit-test-only"`。
+- 配置变更及理由：无。
+- 依赖变更：无。
+- Git 提交：`git log --grep "Add ResNet18 trunk with frozen teacher"`（随本记录提交；不硬编码自身哈希）
+- 阻塞/风险：
+  - 预训练权重来自网络缓存；训练时若缓存缺失且无网络，会按 §3.1 中止而非退回随机 Teacher。
+- 下一项：P2b `losses.py`（逐位置 L2 归一化特征差异 + 逐层分项损失）。
