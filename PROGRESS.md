@@ -1,5 +1,22 @@
 # PROGRESS.md — STFPM 工业异常检测课程项目
 
+## P5 / P6 复核与磁盘产物核对（2026-12-03，本轮）
+
+- 状态：P5 DONE，P6 DONE；**磁盘上已存在全部 15 类的正式评价产物，本轮完成独立复核**。此前“未进行正式评价”的记录已被磁盘产物推翻，下文历史条目保留原样。
+- 时间线（文件 mtime）：`experiment_lock.json` 12-02 23:19 → 15 类训练 23:23–23:55 → `checkpoint_manifest.json` 12-03 00:33 → 15 类 `metrics.json` 00:36–00:54。即评价发生在清单冻结之后，符合门禁顺序。
+- 本轮未重新推理、未读取训练数据像素，只做只读核对：
+  - `verify_lock`（含 metrics 哈希、源码快照）通过；15 类 `verify_checkpoint_manifest` 全部通过；15 类 `last.pt` 与清单 SHA-256 一致。
+  - 15 类 `prediction_index.csv` 的 sample_id 集合与 `MVTecEvalDataset` 枚举结果**完全一致**（1725 张，正常 467 / 异常 1258），逐条 label、原尺寸、mask 相对路径一致；`maps/**/*.npy` 全部为 float32 且形状等于原尺寸；文件数与索引行数一致。
+  - 每类 `metrics.json` 的 `checkpoint_sha256` 等于清单哈希、`n_train` 等于 `train_summary.json`、`n_test_good/anomaly` 等于课程手册值。
+  - 用独立脚本从已保存的 `.npy` + 真实 mask 重新调用课程 `metrics.image_auroc/pixel_auroc`，15 类 image 与 pixel **逐位相等**（例如 bottle 1.0/0.9859415095548543，transistor 0.8391666666666666/0.7905931328581726）。课程 `metrics.py` SHA-256 仍为 `23c3f1e9…36d7`，与锁定一致。
+  - 从 `prediction_index.csv` 的 image_score 重算 image AUROC：15 类逐位相等；抽查 3 张 `map_max == image_score`（评分取恢复原尺寸后的 max）。
+  - 全部 `subprocess/result.json` 的 `image_auroc/pixel_auroc/n_samples` 与 `metrics.json` 一致，`pixel_auroc_backend=course_metrics`；临时 `pixel_maps/`、`pixel_masks/` 已清理。
+- 结果（未舍入，先平均后舍入）：**宏平均 Image AUROC = 0.886872，Pixel AUROC = 0.960821**（15 类等权）。逐类结果见 `docs/EXPERIMENT_PLAN.md` 的主结果表。
+- P5 收敛证据补齐：对 15 类各固定 8 张 `train/good`（seed 42 抽样），用 epoch 10 / 30 / 50 checkpoint 计算特征差异总和，**15 类全部单调下降**（如 bottle 0.2082→0.1141→0.1057，toothbrush 0.6592→0.3038→0.2723），无 NaN/Inf；`train.csv` 后半程（41–50 轮均值相对 31–40 轮）下降 2.85%–4.60%，无持续振荡。该诊断只用训练数据，未进入指标。
+- 产物补充（仅展示，不参与评分）：为每类生成 `figures/loss.png`（来自真实 `train.csv`）；从已保存预测与原图渲染 bottle/carpet/screw 各 4 例的 原图 / GT mask / 原始热图 / 叠加图，热图直接使用未归一化的原始 float32 map 与共享色标。
+- 仍未完成：P7 的**必做消融 `single_scale_inference`** 尚未执行（不存在 `runs/stfpm_base/ablations/`）；`scripts.summarize` 与 `scripts/visualize` 尚未实现，`results.csv`/`summary.json`/`results.md` 未生成。原始 map 已本地保留（约 6.1 GiB），耗时/显存逐类数据已复核。
+- 修改文件：`PROGRESS.md`、`docs/EXPERIMENT_PLAN.md`；无依赖变更，无源码改动（源码哈希仍与锁定一致）。
+
 ## P5 / P6 完成与 checkpoint 清单冻结（2026-12-03）
 
 - 状态：P5 DONE，P6 DONE；正式评测资源仍 BLOCKED。此前 P6 启动和未冻结的条目是历史状态。
