@@ -21,6 +21,8 @@ from stfpm.data import DataError
 from stfpm.evaluator import EvaluationError, evaluate_category
 from stfpm.locking import LockError, verify_checkpoint_manifest, verify_lock
 
+from scripts.train import validate_experiment_id
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG = REPO_ROOT / "configs" / "stfpm.yaml"
 DEFAULT_RUNS_DIR = REPO_ROOT / "runs"
@@ -55,6 +57,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"配置错误：{exc}", file=sys.stderr)
         return 2
 
+    try:
+        validate_experiment_id(args.experiment_id)
+    except ConfigError as exc:
+        print(f"参数错误：{exc}", file=sys.stderr)
+        return 2
     categories = CATEGORIES if args.all else (args.category,)
     runs_dir = Path(args.runs_dir)
     experiment_dir = runs_dir / args.experiment_id

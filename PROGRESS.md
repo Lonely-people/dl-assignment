@@ -625,3 +625,18 @@
   - 跨目录调用成功；临时像素目录被清理；`request.json`/`result.json` 保留。
 - 文档：新增 `docs/EXPERIMENT_PLAN.md`，登记分块实现与等价性验证，指标定义不变。
 - 风险：锁定前会用课程 `pixel_auroc` 对真实评测数据再复算一次核对。
+
+### P2/P3 修复（n_train、resume 校验、cwd/LockError、CUDA 峰值、边界）
+
+- `metrics.json` 的 `n_train` 改为从 checkpoint 读取；消融评测传入
+  `ablation_config_sha256`，不再硬编码 `null`。
+- trainer 恢复校验补充 `experiment_id`、`teacher.source`、`smoke_only`（P1-1 中已加，此处确认）。
+- `scripts/evaluate.py` 与 `scripts/run_all.py` 统一校验 `experiment_id`
+  （`validate_experiment_id`：拒绝 `..`、`/`、`\`、空白，允许 `exp.v1` 这类合法名称）。
+- 训练与评测记录 CUDA 显存峰值（`cuda_memory_stats`）；AMP 整轮零更新时抛错终止，
+  不产出 `completed=True` 的假成功。
+- `resolve_run_dir` 修正为只拒绝路径穿越；`gpu_info` 防 nvidia-smi 空输出；
+  删除死函数 `_subset_dir`；`predict_category` 显式 `.eval()`。
+- 新增测试：`test_train_resume_skips_completed_and_starts_unstarted`、
+  `test_ablation_stage_reuses_baseline_checkpoint`（消融 metrics 含
+  `ablation_config_sha256` 且 `layers==["layer2"]`）。

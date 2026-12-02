@@ -139,8 +139,9 @@ def gpu_info() -> dict[str, Any]:
             timeout=10,
             check=False,
         )
-        if output.returncode == 0:
-            info["driver_version"] = output.stdout.strip().splitlines()[0]
+        lines = output.stdout.strip().splitlines()
+        if output.returncode == 0 and lines:
+            info["driver_version"] = lines[0]
     except (OSError, subprocess.SubprocessError):
         pass
     return info

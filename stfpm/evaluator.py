@@ -29,7 +29,7 @@ from .config import Config
 from .data import EvalMetadata, MVTecEvalDataset, collate_eval_batch
 from .locking import verify_checkpoint_identity
 from .model import Student, Teacher, teacher_from_checkpoint
-from .utils import Timer, resolve_device, sha256_file, write_json
+from .utils import Timer, cuda_memory_stats, resolve_device, sha256_file, write_json
 
 
 class EvaluationError(RuntimeError):
@@ -118,6 +118,8 @@ def predict_category(
         num_workers=0,  # 评测不并行读图，避免 mask/图顺序问题
         collate_fn=collate_eval_batch,
     )
+    teacher.eval()
+    student.eval()
     prediction = CategoryPrediction(category=dataset.category)
     for images, metadata in loader:
         images = images.to(device)
@@ -165,12 +167,6 @@ def compute_metrics(prediction: CategoryPrediction) -> dict[str, float]:
         "image_auroc": float(image_auroc(labels, scores)),
         "pixel_auroc": float(pixel_auroc(prediction.masks, prediction.maps)),
     }
-
-
-def _subset_dir(entry_dir: Path, output: Path) -> Path:
-    """把某缺陷目录的图片布局镜像到子进程的输出目录。"""
-    output.mkdir(parents=True, exist_ok=True)
-    return output
 
 
 def run_pixel_auroc_subprocess(
@@ -341,6 +337,7 @@ def evaluate_category(
         "fusion": use_fusion,
         "inference_seconds": inference_seconds,
         "metrics_seconds": metrics_seconds,
+        "cuda_memory": cuda_memory_stats(torch_device),
         "metrics_module": str(metrics_path),
     }
     write_json(run_path / "metrics.json", metrics_payload)

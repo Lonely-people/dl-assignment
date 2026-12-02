@@ -54,9 +54,21 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def resolve_run_dir(runs_dir: Path, experiment_id: str, category: str) -> Path:
-    if not experiment_id or any(c in experiment_id for c in "/\\.. ") or experiment_id in (".", ".."):
+def validate_experiment_id(experiment_id: str) -> str:
+    """拒绝路径穿越与空白；允许字母、数字、`.`、`_`、`-`（如 exp.v1）。"""
+    if (
+        not experiment_id
+        or experiment_id in (".", "..")
+        or ".." in experiment_id
+        or any(c in experiment_id for c in "/\\")
+        or any(c.isspace() for c in experiment_id)
+    ):
         raise ConfigError(f"experiment-id 非法：{experiment_id!r}")
+    return experiment_id
+
+
+def resolve_run_dir(runs_dir: Path, experiment_id: str, category: str) -> Path:
+    validate_experiment_id(experiment_id)
     return runs_dir / experiment_id / category
 
 

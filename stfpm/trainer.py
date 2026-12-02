@@ -25,7 +25,7 @@ from .config import Config
 from .data import MVTecTrainDataset
 from .losses import stfpm_loss
 from .model import Student, Teacher, build_teacher_and_student, count_trainable_parameters
-from .utils import Timer, make_generator, seed_worker, set_seed, write_json
+from .utils import Timer, cuda_memory_stats, make_generator, seed_worker, set_seed, write_json
 
 CHECKPOINT_VERSION = 1
 
@@ -168,6 +168,8 @@ def train_category(
         raise TrainingError(f"已存在 checkpoint，拒绝静默覆盖：{last_path}")
 
     torch_device = resolve_device(device)
+    if torch_device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(torch_device)
     set_seed(config.seed)
     # 每个类别从头开始：重建 Teacher/Student，不复用上类别的权重。
     teacher, student = build_teacher_and_student()
@@ -331,6 +333,10 @@ def train_category(
 
         if epoch_samples == 0:
             raise TrainingError("一个 epoch 内没有任何训练样本（drop_last 可能丢弃全部）")
+        if use_amp and epoch_updates == 0:
+            raise TrainingError(
+                f"epoch {epoch} 内 AMP 未产生任何有效优化器更新（梯度持续溢出），停止训练"
+            )
         epoch_loss = epoch_loss_sum / epoch_samples
         epoch_layers = {name: epoch_layer_sum[name] / epoch_samples for name in config.layers}
         scheduler.step()
@@ -411,6 +417,7 @@ def train_category(
         "final_total_loss": history[-1]["total_loss"] if history else None,
         "final_per_layer": {name: history[-1][name] for name in config.layers} if history else {},
         "rng_state": _tensor_to_numpy_state(_rng_state()),
+        "cuda_memory": cuda_memory_stats(torch_device),
         "resumed_from": str(resume_from) if resume_from is not None else None,
     }
     write_json(run_path / "train_summary.json", summary)

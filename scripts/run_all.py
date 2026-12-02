@@ -29,6 +29,8 @@ from stfpm.locking import (
 )
 from stfpm.trainer import TrainingError
 
+from scripts.train import validate_experiment_id
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG = REPO_ROOT / "configs" / "stfpm.yaml"
 DEFAULT_RUNS_DIR = REPO_ROOT / "runs"
@@ -252,6 +254,11 @@ def main(argv: list[str] | None = None) -> int:
         config = load_config(args.config)
     except ConfigError as exc:
         print(f"配置错误：{exc}", file=sys.stderr)
+        return 2
+    try:
+        validate_experiment_id(args.experiment_id)
+    except ConfigError as exc:
+        print(f"参数错误：{exc}", file=sys.stderr)
         return 2
     experiment_dir = Path(args.runs_dir) / args.experiment_id
     if args.stage == "plan":

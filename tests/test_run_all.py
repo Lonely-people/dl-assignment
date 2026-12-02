@@ -125,3 +125,67 @@ def test_evaluate_stage_uses_manifest_and_lock(tmp_path: Path, monkeypatch) -> N
                       "--experiment-id", "runall", "--runs-dir", str(base)])
     assert exit_code == 1
     assert not (exp / "bottle" / "metrics.json").exists()
+
+
+def _prepared_experiment(tmp_path, monkeypatch):
+    """训练 bottle 并锁定、冻结，返回 (cfg, root, base, config)。"""
+    from stfpm import trainer
+    from stfpm.config import load_config
+    from stfpm.locking import seal_checkpoints, write_lock
+    from stfpm.model import Student, Teacher
+
+    cfg = _config(tmp_path)
+    root = _root(tmp_path)
+    base = tmp_path / "runs"
+    exp = base / "runall"
+    monkeypatch.setattr(
+        trainer, "build_teacher_and_student", lambda: (Teacher.random_for_test(), Student())
+    )
+    config = load_config(str(cfg))
+    trainer.train_category(config, root, "bottle", exp / "bottle")
+    ckpt = exp / "bottle" / "checkpoints" / "last.pt"
+    payload = torch.load(ckpt, weights_only=False)
+    payload["teacher"]["source"] = "torchvision/resnet18/ResNet18_Weights.IMAGENET1K_V1"
+    torch.save(payload, ckpt)
+    write_lock(config, Path(__file__).parents[1], exp)
+    seal_checkpoints(exp, ["bottle"], config=config, repo_root=Path(__file__).parents[1])
+    return cfg, root, base, config, exp
+
+
+def test_train_resume_skips_completed_and_starts_unstarted(tmp_path, monkeypatch) -> None:
+    cfg, root, base, config, exp = _prepared_experiment(tmp_path, monkeypatch)
+    # --stage train --resume：bottle 已完成应跳过；其余类别缺数据会失败，但不应崩溃。
+    exit_code = main(["--stage", "train", "--config", str(cfg), "--data-root", str(root),
+                      "--experiment-id", "runall", "--runs-dir", str(base), "--resume"])
+    # bottle 的汇总不应被清零。
+    summary = __import__("json").loads((exp / "bottle" / "train_summary.json").read_text())
+    assert summary["steps"] > 0
+    assert exit_code == 1  # 其余 14 类缺数据
+
+
+def test_ablation_stage_reuses_baseline_checkpoint(tmp_path, monkeypatch) -> None:
+    from stfpm import evaluator
+
+    cfg, root, base, config, exp = _prepared_experiment(tmp_path, monkeypatch)
+    # 评测时用随机 Teacher（checkpoint 声明为 ImageNet，fixture 不联网）。
+    from stfpm.model import Teacher
+
+    original = evaluator.evaluate_category
+
+    def _patched(*args, **kwargs):
+        kwargs.setdefault("teacher", Teacher.random_for_test())
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(evaluator, "evaluate_category", _patched)
+    import scripts.run_all as run_all_module
+
+    monkeypatch.setattr(run_all_module, "evaluate_category", _patched, raising=False)
+    exit_code = main(["--stage", "ablation", "--config", str(cfg), "--data-root", str(root),
+                      "--experiment-id", "runall", "--runs-dir", str(base)])
+    ablation_dir = exp / "ablations" / "single_scale_inference" / "bottle"
+    assert (ablation_dir / "config.resolved.yaml").exists()
+    assert (ablation_dir / "metrics.json").exists()
+    metrics = __import__("json").loads((ablation_dir / "metrics.json").read_text())
+    assert metrics["ablation_config_sha256"] is not None
+    assert metrics["layers"] == ["layer2"]
+    assert exit_code in (0, 1)  # 其余两类缺数据会返回 1
