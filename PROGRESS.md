@@ -1,5 +1,50 @@
 # PROGRESS.md — STFPM 工业异常检测课程项目
 
+## P5 / P6 完成与 checkpoint 清单冻结（2026-12-03）
+
+- 状态：P5 DONE，P6 DONE；正式评测资源仍 BLOCKED。此前 P6 启动和未冻结的条目是历史状态。
+- 复核：通过 `load_config`、`verify_lock`、`verify_checkpoint_identity` 及逐类读取 `train_summary.json`、`train.csv`、`checkpoints/last.pt`、`config.resolved.yaml` 和 `env.json`；15 类均完成 50 轮，合计 11,050 次有效更新、0 次跳过，各类训练计时之和 2127.62 秒。
+- 命令：`uv run --locked --no-sync python -m scripts.run_all --stage seal-checkpoints --config configs/stfpm.yaml --data-root dataset1 --experiment-id stfpm_base`；随后使用 `verify_checkpoint_manifest` 逐类校验。
+- 结果：`runs/stfpm_base/checkpoint_manifest.json` 已冻结，15 类 checkpoint 哈希全部通过；清单 SHA-256 `f748aaeac8fcfc0ffa4e431447d6a6fc9ef1b8100f00d801ff243cab87da20ed`。
+- 资源：`free -h` 显示可用内存约 9.7 GiB、`df -h .` 显示可用磁盘约 18 GiB；历史合成压测峰值约 8.19 GiB，仍超过可用内存的 60%，不声称正式评分资源已通过。本次未读取真实测试图或 mask，未进行正式评价。修改 `PROGRESS.md`、`docs/EXPERIMENT_PLAN.md`；无依赖变更。
+
+## P4 / P5 产物复核（2026-12-03）
+
+- P4：DONE。核对 `runs/p4_smoke_b16/bottle/train_summary.json` 与 `runs/p4_smoke_b32/bottle/train_summary.json`：均为仅用正常训练图的 1 epoch、`smoke_only=true`，分别完成 13 和 6 次有效更新，显存和耗时见下方 P4 记录；正式锁定 batch 16。
+- P5：按第 12 节阶段门槛 DONE。核对 bottle 预实验 `train_summary.json` 和 `train.csv`：50 轮、650 次有效更新、0 次跳过，loss 从 1.193712 降至 0.107486，后期下降趋缓；这是 bottle 的正常训练损失证据，不代表所有类别或测试表现。既有记录表明学生已要求启动正式训练，方案已锁定。
+- 执行：`uv run --locked --no-sync python` 调用 `stfpm.config.load_config` 和 `stfpm.locking.verify_lock` 并读取上述 JSON/CSV。实际输出：lock verification PASS；训练配置 SHA-256 `f759519c8997b85749b7c056fb24c1024b3bb7ca35f37b6916fca9fc9e55e288`，单层推理消融 SHA-256 `cb4a0697817ec644775f3f50035383b60bfbce492921e8e08e316a1984df811a`，二者分离。
+- 评测资源仍 BLOCKED：既有合成压测的峰值超过可用内存 60%，须解决后复测；这不改变 P5 锁定已完成的事实。P6 checkpoint 清单尚未冻结，本次不执行 P6/P7，也未读取真实测试图或 mask。修改文件：`PROGRESS.md`；无依赖变更。
+
+## P5 评分内存复测与保存方案
+
+- 状态：压测完成，正式评分资源 BLOCKED。学生选择本地保留 `.npy`；详见 `docs/EXPERIMENT_PLAN.md`。
+- 命令：`free -h`、`df -h .`、`uv run --locked --no-sync python -m scripts.memory_bench --json`。
+- 实际结果：运行前可用内存约 9.2 GiB，磁盘可用约 18 GiB；合成 160×1024×1024 课程 Pixel AUROC 成功，峰值 RSS 8,797,761,536 bytes（约 8.19 GiB），约占运行前可用内存 89%，超过 60% 门槛。子进程退出后父进程 RSS 下降 22,257,664 bytes。脚本的 84.7% 使用 worker 结束时的可用内存。
+- 原始图尚未产生；保留策略为本地原尺寸 float32 `.npy`，不另指定归档。无依赖变更，无真实测试推理。
+
+## P5 收尾与 P6 状态核对（2026-12-03）
+
+- P5 状态：部分完成，评分内存资源 BLOCKED；锁定已发生，详见 `docs/EXPERIMENT_PLAN.md`。本次未读取真实测试图或 mask。
+- 命令：`free -h`、`df -h .`，以及使用 `stfpm.locking.verify_lock` 校验 `runs/stfpm_base` 并读取各类 `train_summary.json`。
+- 实际结果：锁定校验通过；15 类各完成 50 轮，总计 11,050 次有效更新、0 次跳过，各类训练计时之和 2127.62 秒。当前可用 RAM 约 8.3 GiB，磁盘可用约 18 GiB。
+- 历史课程评分函数的 7,878 MiB 峰值超过当前可用 RAM 的 60%，故本次未重复大规模压测，正式评测资源尚未通过。原始 map 长期保存或归档位置待定；checkpoint 清单尚未冻结。
+- 修改文件：`PROGRESS.md`、`docs/EXPERIMENT_PLAN.md`；依赖变更：无。下一项：解决评分内存条件、复测课程函数，并明确原始 map 的保存策略。
+
+## P6 — 正式训练启动
+
+- 状态：IN_PROGRESS。学生明确要求检查内存后启动全部类别训练。
+- 启动前系统可用 RAM 9.2 GiB，GPU 空闲 7792 MiB，磁盘可用 20 GiB。课程 Pixel AUROC 历史峰值 7878 MiB，超过当前可用内存的 60%；正式评测资源仍需解决和复测。
+- 执行 `uv run --locked --no-sync python -m scripts.run_all --stage lock --confirm-plan --config configs/stfpm.yaml --data-root dataset1 --experiment-id stfpm_base`，锁定自检通过。按学生明确要求先启动训练，评分资源复测在锁定后、正式测试前完成。
+- 执行 `uv run --locked --no-sync python -u -m scripts.run_all --stage train --config configs/stfpm.yaml --data-root dataset1 --experiment-id stfpm_base --device cuda`。已观察 carpet 第 1/50 epoch，loss 1.156253、17 次更新。其余类别完成状态待核实。
+
+## P5 — bottle 预实验与正式方案准备
+
+- 状态：IN_PROGRESS；评分内存资源 BLOCKED，正式方案尚未确认和锁定。
+- 命令：`uv run --locked --no-sync python -m scripts.train --config configs/stfpm.yaml --data-root dataset1 --category bottle --experiment-id p5_pilot_bottle --device cuda`；`uv run --locked --no-sync python -m scripts.run_all --stage plan --config configs/stfpm.yaml --data-root dataset1 --experiment-id stfpm_base`。
+- 结果：50 epochs，650 次更新、0 次跳过，116.30 秒，末轮 loss 0.107486；曲线及统计见 `docs/EXPERIMENT_PLAN.md`。生成 `runs/stfpm_base/experiment_plan.json`，未锁定。
+- 当前可用 RAM 约 2.9 GiB，历史课程评分函数峰值 7,878 MiB，本次未运行高内存压测。预实验 checkpoint 的 `smoke_only=false`，仅可用于诊断，不可当作正式 checkpoint。
+- 下一项：解决评分资源并复测，补齐资源和保存策略，学生审阅完整方案后锁定。
+
 > 本文件记录每个阶段的**实际**执行情况：命令、真实输出、产物、检查结果、阻塞与下一步。
 > 未实际运行的内容一律标记 `NOT_RUN`；被阻塞的标记 `BLOCKED`。
 
