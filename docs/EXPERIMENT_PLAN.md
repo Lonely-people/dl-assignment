@@ -5,7 +5,9 @@
 - 15 类正式评价产物已在磁盘（`runs/stfpm_base/<category>/`），生成时间 00:36–00:54，晚于 00:33 的 `checkpoint_manifest.json`。本轮独立只读复核：sample_id 覆盖与题目一致（1725 张），map 形状/dtype 正确，`metrics.json` 的 checkpoint 哈希等于冻结清单，课程函数对已保存产物重算 **逐位相等**。复核细节见 `PROGRESS.md` 顶部条目。
 - 未舍入结果等权平均：**Image AUROC = 0.886872，Pixel AUROC = 0.960821**。
 - 原始 map 保留状态：`raw_maps_retained: true`，归档路径 null，`runs/stfpm_base/<category>/maps/` 共约 6.1 GiB；`checkpoints/` 约 2.9 GiB（每类保留 epoch_010..050 与 last.pt）。
-- 仍未执行：必做消融 `single_scale_inference`（bottle/carpet/screw、仅 layer2、复用基线 checkpoint）；尚无 `runs/stfpm_base/ablations/`。`scripts.summarize`/`scripts.visualize` 未实现。
+- 必做消融 `single_scale_inference` **已执行**（2026-12-03，`uv run --locked --no-sync python -m scripts.run_all --stage ablation ...`，exit 0，3 类各约 20–65 秒）；结果见下方消融表，并与同类别基线逐项比较。该消融只改推理层，复用冻结的基线 checkpoint（三份 checkpoint 的 SHA-256 与清单一致）。
+- 汇总脚本 `scripts/summarize` 已实现并有单测（`tests/test_summarize.py`，6 项）；生成的 `results.csv`、`summary.json`、`results.md` 来自真实 `metrics.json`。`scripts.visualize` 仍未实现，展示图目前由离线脚本直接渲染到各类 `figures/`。
+- 副作用（必须记录）：`summarize` 位于 `scripts/`，而锁定时的源码快照覆盖整个 `scripts/`，因此当前 `verify_lock` 的**源码检查**会报“源码已变化”。已核实冻结数据的完整性证据不依赖该哈希：`checkpoint_manifest.lock_sha256` 仍等于当前锁定文件、课程 `metrics.py` 哈希未变、三份消融 checkpoint 哈希与清单一致；除源码检查外其余锁定校验仍通过。没有为绕过门禁而重新生成锁定文件或修改哈希逻辑。
 
 ### 主实验结果表（真实产物，6 位小数；报告时统一 4 位并先平均后舍入）
 
@@ -34,6 +36,21 @@
 ### P5 收敛证据（仅训练数据）
 
 - 15 类各固定 8 张 `train/good`，用 epoch 10/30/50 的 Student 对冻结 Teacher 的特征差异总和均单调下降，无 NaN/Inf；`train.csv` 第 41–50 轮均值相对第 31–40 轮下降 2.85%–4.60%，未见持续振荡。这是选择 50 epochs 的证据，未使用任何测试数据。
+
+### 消融：多尺度乘积融合 vs 仅中间尺度 layer2（复用同一 checkpoint）
+
+问题：相对三层异常图乘积融合，只用 `layer2` 差异图（插值到输入尺寸→恢复原尺寸→取 max）会怎样变化？
+
+| 类别 | 层（推理） | Image AUROC | ΔImage | Pixel AUROC | ΔPixel |
+|---|---|---:|---:|---:|---:|
+| bottle | layer2 | 0.989683 | -0.010317 | 0.984309 | -0.001633 |
+| carpet | layer2 | 0.912119 | -0.004013 | 0.961029 | -0.023673 |
+| screw | layer2 | 0.767165 | -0.108629 | 0.976026 | -0.010436 |
+
+- 变化量 = 消融 − 同类别基线（未舍入值）。三项在两个指标上均为负，即在本配置下三层融合不劣于单层。
+- 三类的 `prediction_index.csv` 与基线样本集合完全一致；消融 map 与基线 map 数值不同（同一 checkpoint，仅推理层不同）。已用课程函数从保存的 `.npy` + mask 重算，三项逐位相等。
+- 解释边界：本实验只检验**推理阶段**的层数与融合；训练损失仍用三层等权，因此**不能**据此声称多尺度训练本身优于单尺度训练。
+- 子集均值仅可与主方法同一子集比较，不与 15 类宏平均比较。
 
 ## P6 checkpoint 清单（2026-12-03）
 
@@ -71,4 +88,4 @@
 
 - 原始 map 保留状态已确认：`raw_maps_retained: true`，本地位置 `runs/stfpm_base/<category>/maps/`，归档路径 null，共约 6.1 GiB；磁盘当前可用约 12 GiB。
 - 合成压测 `uv run --locked --no-sync python -m scripts.memory_bench --json` 完成，160×1024×1024，课程函数结果 0.4998778886403238（合成数据），峰值 RSS 8,797,761,536 bytes（约 8.19 GiB），退出后父进程 RSS 回落。运行前可用内存约 9.2 GiB，峰值约为其 89%，超过 60% 门槛。脚本输出 84.7% 使用的是 worker 结束时的 MemAvailable，不能当作运行前比例。该门槛适用于合成 160×1024² 压测；实际 15 类评价已在独立子进程中完成并由课程函数逐位复现，单类最大 167.77M 像素。
-- 未完成：必做消融 `single_scale_inference`（bottle/carpet/screw，仅 layer2 推理，复用基线 checkpoint）；`scripts.summarize` 与 `scripts.visualize`；`results.csv`/`summary.json`/`results.md` 汇总产物。展示用热图已从真实预测离线渲染到各类 `figures/`，不参与评分。
+- 未完成：`scripts.visualize`（展示图目前由离线脚本渲染，未纳入仓库 CLI）；其余主结果与必做消融均已产出。展示用热图已从真实预测离线渲染到各类 `figures/`，不参与评分。

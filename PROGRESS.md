@@ -1,5 +1,30 @@
 # PROGRESS.md — STFPM 工业异常检测课程项目
 
+## P7 消融与汇总（2026-12-03，本轮）
+
+- 状态：P7 完成（必做消融 + 主结果汇总）。P8 仍缺 `scripts.visualize` 与报告文档。
+- 执行命令（真实运行，exit 0）：
+  ```bash
+  uv run --locked --no-sync python -u -m scripts.run_all --stage ablation --config configs/stfpm.yaml --data-root dataset1 --experiment-id stfpm_base --device cuda
+  uv run --locked --no-sync python -m scripts.summarize --experiment-id stfpm_base
+  uv run --locked --no-sync python -m pytest -q
+  ```
+- 消融结果（复用冻结基线 checkpoint，仅推理层改为 `layer2`；变化量 = 消融 − 同类别基线，未舍入）：
+
+  | 类别 | Image AUROC | ΔImage | Pixel AUROC | ΔPixel | 推理 s | 评分 s |
+  |---|---:|---:|---:|---:|---:|---:|
+  | bottle | 0.989683 | -0.010317 | 0.984309 | -0.001633 | 2.03 | 14.85 |
+  | carpet | 0.912119 | -0.004013 | 0.961029 | -0.023673 | 4.16 | 32.04 |
+  | screw | 0.767165 | -0.108629 | 0.976026 | -0.010436 | ~3.6 | ~35 |
+
+  三项两指标均下降：本配置下三层乘积融合不劣于仅 layer2。只检验推理端，不能外推到多尺度训练本身。
+- 消融复验：三类 `prediction_index.csv` 与基线 sample_id 集合完全一致；用课程函数从保存 `.npy` + mask 重算 image/pixel，**三项逐位相等**；`metrics.json` 的 `layers=[layer2]`、`ablation_config_sha256=cb4a0697…`（与锁定一致），`checkpoint_sha256` 等于清单。
+- 汇总产物：新增 `scripts/summarize.py`（只读真实 `metrics.json`，15 类齐全才出宏平均，缺类标 `INCOMPLETE`）与 `tests/test_summarize.py`（6 项）。生成 `runs/stfpm_base/results.csv`、`summary.json`、`results.md`：**宏平均 Image 0.8869 / Pixel 0.9608（4 位）**，`raw_maps_retained=true`、归档 null，锁定清单校验通过。全部测试 **187 passed**。
+- 必须记录的副作用：`summarize` 在 `scripts/` 下，而锁定源码快照覆盖整个 `scripts/`，因此现在 `verify_lock` 的**源码检查**会报“源码已变化”（`scripts.evaluate` 因此退出 2）。未为绕过门禁而重新锁定或改哈希逻辑。已核实冻结证据不依赖该哈希：`checkpoint_manifest.lock_sha256` 仍等于当前锁定文件、`metrics.py` 哈希未变、三份消融 checkpoint 哈希与清单一致；`verify_lock(..., check_source=False)` 与三类 `verify_checkpoint_manifest` 均通过。这是本轮新增文件的真实代价，需在报告中说明。
+- 磁盘：消融 `maps/` 约 1.37 GiB（bottle 257M / carpet 469M / screw 641M），当前可用约 10 GiB。
+- 修改文件：新增 `scripts/summarize.py`、`tests/test_summarize.py`；更新 `PROGRESS.md`、`docs/EXPERIMENT_PLAN.md`。无依赖变更。
+- 下一项：实现 `scripts.visualize`（消费已有预测与图），随后进入 P8（报告、来源与 AI 使用说明）。
+
 ## P5 / P6 复核与磁盘产物核对（2026-12-03，本轮）
 
 - 状态：P5 DONE，P6 DONE；**磁盘上已存在全部 15 类的正式评价产物，本轮完成独立复核**。此前“未进行正式评价”的记录已被磁盘产物推翻，下文历史条目保留原样。
@@ -14,7 +39,7 @@
 - 结果（未舍入，先平均后舍入）：**宏平均 Image AUROC = 0.886872，Pixel AUROC = 0.960821**（15 类等权）。逐类结果见 `docs/EXPERIMENT_PLAN.md` 的主结果表。
 - P5 收敛证据补齐：对 15 类各固定 8 张 `train/good`（seed 42 抽样），用 epoch 10 / 30 / 50 checkpoint 计算特征差异总和，**15 类全部单调下降**（如 bottle 0.2082→0.1141→0.1057，toothbrush 0.6592→0.3038→0.2723），无 NaN/Inf；`train.csv` 后半程（41–50 轮均值相对 31–40 轮）下降 2.85%–4.60%，无持续振荡。该诊断只用训练数据，未进入指标。
 - 产物补充（仅展示，不参与评分）：为每类生成 `figures/loss.png`（来自真实 `train.csv`）；从已保存预测与原图渲染 bottle/carpet/screw 各 4 例的 原图 / GT mask / 原始热图 / 叠加图，热图直接使用未归一化的原始 float32 map 与共享色标。
-- 仍未完成：P7 的**必做消融 `single_scale_inference`** 尚未执行（不存在 `runs/stfpm_base/ablations/`）；`scripts.summarize` 与 `scripts/visualize` 尚未实现，`results.csv`/`summary.json`/`results.md` 未生成。原始 map 已本地保留（约 6.1 GiB），耗时/显存逐类数据已复核。
+- 未完成（截至 P5/P6 复核时）：P7 的**必做消融 `single_scale_inference`** 当时尚未执行；`scripts.summarize` 与 `scripts.visualize` 当时尚未实现。上述项已由本文件顶部 P7 条目推进（消融与 summarize 已完成）。原始 map 已本地保留（约 6.1 GiB），耗时/显存逐类数据已复核。
 - 修改文件：`PROGRESS.md`、`docs/EXPERIMENT_PLAN.md`；无依赖变更，无源码改动（源码哈希仍与锁定一致）。
 
 ## P5 / P6 完成与 checkpoint 清单冻结（2026-12-03）
