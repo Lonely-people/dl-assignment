@@ -640,3 +640,27 @@
 - 新增测试：`test_train_resume_skips_completed_and_starts_unstarted`、
   `test_ablation_stage_reuses_baseline_checkpoint`（消融 metrics 含
   `ablation_config_sha256` 且 `layers==["layer2"]`）。
+
+## P3 复核与 P4 — bottle 正常训练 smoke（2026-12-02）
+
+- 状态：P3 的 fixture、恢复及内存压测门槛已验证；P4 smoke DONE，正式方案待 P5 学生确认。
+- 复核发现并修复：正式指标 worker 已恢复直接调用课程 `metrics.pixel_auroc`；移除正式评测入口的 `--skip-manifest` 通用绕过选项。此前 P3g 中 worker 使用直方图及计划锁定前复算真实测试数据的记录已不再适用。
+- 数据隔离：历史进度记载曾抽取真实缺陷 mask 做等价性检查，违反开发阶段隔离规则；本次未读取真实测试图或 mask，不将该历史抽样作为验证依据。
+- 修改文件：`scripts/metric_worker.py`、`scripts/evaluate.py`、`docs/EXPERIMENT_PLAN.md`、`PROGRESS.md`。
+- 执行命令：
+  ```bash
+  uv run --locked --no-sync python check_metrics.py
+  uv run --locked --no-sync python example_metrics.py
+  uv run --locked --no-sync python -m pytest tests/test_evaluation.py tests/test_cli.py tests/test_run_all.py -q
+  uv run --locked --no-sync python -m pytest tests/ -q
+  uv run --locked --no-sync python -m scripts.check_data --data-root dataset1 --split train --category bottle
+  uv run --locked --no-sync python -m scripts.train --config configs/stfpm.yaml --data-root dataset1 --category bottle --experiment-id p4_smoke_b16 --smoke --device cuda --override train.batch_size=16
+  uv run --locked --no-sync python -m scripts.train --config configs/stfpm.yaml --data-root dataset1 --category bottle --experiment-id p4_smoke_b32 --smoke --device cuda --override train.batch_size=32
+  ```
+- 实际输出：课程自检 8/8；人工示例 1.0000 / 0.8000；相关测试 20 passed，全套 181 passed。bottle 正常训练图 209 张，900×900；torch 2.9.1+cu128，RTX 4060 Laptop GPU。
+- batch 16：1 epoch，13 次有效更新、0 次跳过，丢弃 1 张；loss 1.193712，训练计时 2.587 s；CUDA allocated 峰值 646,977,536 bytes，reserved 峰值 761,266,176 bytes。
+- batch 32：1 epoch，6 次有效更新、0 次跳过，丢弃 17 张；loss 1.473040，训练计时 2.250 s；CUDA allocated 峰值 1,224,251,392 bytes，reserved 峰值 1,369,440,256 bytes。两次损失不构成性能比较，单轮计时含启动影响。
+- 产物：`runs/p4_smoke_b16/bottle/`、`runs/p4_smoke_b32/bottle/`；两者均为 `SMOKE_ONLY`，不可用于正式评价。每个 Student 有 2,782,784 个可训练参数。
+- 配置：P4 选择并维持已有 batch 16，因完整 batch 仅丢弃 1 张；正式配置仍待 P5 确认。依赖变更：无。
+- 阻塞/风险：历史课程函数压测峰值 7,878 MiB，超过当时可用 RAM 60%；先前 1,435 MiB 是已移除的替代算法结果，不能当作课程函数结果。正式评测前需解决内存问题且遵守课程统一评分要求。未验证 50 epoch 收敛，不启动正式长训练或锁定正式计划。
+- 下一项：基于训练数据补充 P5 收敛证据与资源计划；在正式测试前解决精确课程评分器内存风险，并由学生确认完整方案。
