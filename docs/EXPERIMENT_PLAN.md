@@ -5,15 +5,12 @@
 
 ## 指标实现
 
-- Image AUROC 与 Pixel AUROC 均调用课程 `metrics.py` 的对应函数或与其逐位等价的实现。
-- **Pixel AUROC 实现说明（P3 记录）**：直接调用 `sklearn.roc_auc_score` 在 160×1024²
-  上峰值约 7.8 GiB，超过本机可用内存。因此 worker 改用 `stfpm/pixel_auroc.py`：
-  按唯一分数累加正/负像素计数，再逐位复刻 `roc_curve(drop_intermediate=True)` +
-  `auc` 的运算序列，结果与课程 `metrics.pixel_auroc` **逐位相同**（不是近似）。
-- 等价性验证：
-  - `tests/test_pixel_auroc.py`：随机数据、大量并列、多种 chunk 大小，全部严格相等。
-  - 真实 mask 抽样：bottle/carpet/screw/zipper/grid/transistor，共约 48M 像素，全部严格相等。
-- 指标定义未改变；仅改变了计算方式的内存占用。锁定前仍会以课程函数复算一次核对。
+- Image AUROC 和 Pixel AUROC 在独立子进程中直接调用课程 `metrics.py` 的对应函数。
+- 先前 P3 评审修复曾采用分数直方图替代课程 Pixel AUROC；尽管人工数据测试相符，
+  该实现不符合课程要求直接使用统一实现，现已从正式 worker 移除。
+- 历史压测记录课程函数在 160×1024² 上峰值 RSS 约 7.8 GiB，超过当时可用内存的 60%。
+  正式评测前必须解决资源不足问题，不能把另一实现的低内存结果当作课程函数的实测结果。
+- 先前记录的真实 mask 抽样违反开发阶段数据隔离要求；不可重复，也不能作为锁定前验证依据。
 
 ## 待锁定项（P5）
 

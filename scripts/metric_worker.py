@@ -14,8 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
-from metrics import image_auroc
-from stfpm.pixel_auroc import ScoreHistogram
+from metrics import image_auroc, pixel_auroc
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -32,9 +31,7 @@ def main(argv: list[str] | None = None) -> int:
     if not pairs:
         print("错误：没有任何样本对", file=sys.stderr)
         return 1
-    # 逐张读入并累加到唯一分数直方图：峰值内存与唯一分数个数相关，
-    # 而不是像素总数。结果与课程 metrics.pixel_auroc 逐位一致。
-    histogram = ScoreHistogram()
+    maps, masks = [], []
     for index, pair in enumerate(pairs):
         anomaly_map = np.load(pair["map"], allow_pickle=False)
         mask = np.load(pair["mask"], allow_pickle=False)
@@ -50,13 +47,14 @@ def main(argv: list[str] | None = None) -> int:
         if not np.isfinite(anomaly_map).all():
             print(f"错误：第 {index} 张异常图含 NaN/Inf", file=sys.stderr)
             return 1
-        histogram.add(anomaly_map.ravel(), mask.ravel())
+        maps.append(anomaly_map)
+        masks.append(mask)
     result = {
         "category": request["category"],
         "image_auroc": float(image_auroc(np.asarray(request["labels"]), np.asarray(request["scores"]))),
-        "pixel_auroc": float(histogram.finalise()),
+        "pixel_auroc": float(pixel_auroc(masks, maps)),
         "n_samples": len(pairs),
-        "pixel_auroc_backend": "mergeable_histogram",
+        "pixel_auroc_backend": "course_metrics",
     }
     Path(args.output).write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
     return 0
