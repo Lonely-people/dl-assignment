@@ -1,3 +1,11 @@
+## bottle Image AUROC 审查（2026-12-03）
+
+- 审查已有 `prediction_index.csv`、保存的 83 张原始异常图、子进程请求、课程指标、训练及评测代码；未重新推理，也未读取真实测试图或 mask。
+- 20 张正常图得分范围 0.003990863915532827–0.01377407368272543；63 张异常图范围 0.015340239740908146–0.16345715522766113。1260 对正常/异常图中逆序 0、并列 0；课程 `image_auroc` 重算为 1.0。83 个 sample_id 唯一，标签与目录相符，保存分数均等于对应 map 的最大值，子进程请求中的标签及分数与索引一致。
+- bottle 训练记录：50 epochs、650 次优化器更新、0 次跳过；checkpoint 文件哈希与 metrics 记录一致。静态检查未发现会导致该 1.0 的评分或数据流错误；无法仅凭现有产物证明数据内容完全无泄漏或排除所有历史操作。
+- 测试：`uv run --locked --no-sync python -m pytest -q tests/test_data.py tests/test_evaluation.py tests/test_anomaly_map.py tests/test_loss.py tests/test_model.py` → 93 passed。直接调用 `uv run --locked --no-sync pytest ...` 因无法导入项目模块而在收集阶段失败；改用 `python -m pytest` 后通过。
+- 既有风险：实验锁定后的源码快照已发生变化，`verify_lock` 源码校验不通过，详见本文件 P7 记录；既有正式评测及锁定前资源门槛的历史问题未因本次审查消除。修改文件：`PROGRESS.md`；未修改实验代码或依赖。
+
 # PROGRESS.md — STFPM 工业异常检测课程项目
 
 ## P7 消融与汇总（2026-12-03，本轮）
