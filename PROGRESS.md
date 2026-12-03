@@ -1,3 +1,12 @@
+## P8 — 可视化与交付材料（2026-12-03）
+
+- 状态：IN_PROGRESS；可视化入口、复现说明、来源、AI 使用说明和报告骨架已准备，等待学生核对案例及最终报告。
+- 修改：新增 `scripts/visualize.py`、`tests/test_visualize.py`、`PROJECT_README.md`、`docs/REPORT_OUTLINE.md`、`docs/SOURCES.md`、`docs/AI_USAGE.md`；更新本文件及实验计划。未改依赖和评分代码。
+- 命令：`uv run --locked --no-sync python -m pytest -q` → 188 passed in 17.31s；`uv run --locked --no-sync python check_metrics.py` → 8 tests OK；`uv run --locked --no-sync python example_metrics.py` → 人工示例 1.0000 / 0.8000。
+- 可视化测试仅使用人工 fixture；展示图从已有原始 map 生成，所选样本使用共享色标，缺图提示可能已归档，拒绝覆盖已有展示文件。未重新训练或评测。
+- 风险：新增 `scripts/visualize.py` 进一步改变锁定源码快照，源码门禁仍不通过；未重锁或绕过。数据隔离违规历史、资源门槛与权重哈希缺失等限制保留在报告骨架。最终 Word、案例解释及学生复核尚未完成，项目不可宣称整体完成。
+- 记录时 `python` 未在 shell PATH 中，改用 `python3` 写入文档；与项目测试环境无关。
+
 ## 数据隔离与锁定源码复核（2026-12-03）
 
 - 在正式评测已经完成、学生明确要求审查后，只读比较 bottle 的 209 张 `train/good` 与 83 张 `test` 图：逐文件 SHA-256 完全重复 0 对，解码 RGB 像素 SHA-256 完全重复 0 对，跨集合硬链接 0，对应文件符号链接 0。没有读取 mask、进行模型推理或据结果选择配置；该检查不能排除近重复图、其他类别或历史数据变更。
