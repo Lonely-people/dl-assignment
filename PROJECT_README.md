@@ -1,6 +1,13 @@
-# STFPM 课程项目运行说明
+# 工业异常检测课程项目运行说明（STFPM & SimpleNet）
 
-本项目逐类别以正常训练图训练 Student，用 ImageNet 预训练且冻结的 Teacher 进行特征匹配。课程原始说明和评分代码分别见 `README.md`、`metrics.py`。实验协议、实际结果和历史偏差见 `docs/EXPERIMENT_PLAN.md`、`PROGRESS.md`；报告草稿见 `docs/REPORT_OUTLINE.md`。
+本仓库包含两个满足课程数据隔离与统一评测协议的异常检测实现：
+
+1. **STFPM**（`stfpm/`、`configs/stfpm.yaml`）：逐类别以正常训练图训练随机初始化 Student，用 ImageNet 预训练且冻结的 ResNet18 Teacher 进行多尺度特征匹配。
+2. **SimpleNet**（`simplenet/`、`configs/simplenet.yaml`，当前 `feat/simplenet` 分支新增）：冻结 ImageNet 预训练 `wide_resnet50_2` 提取局部邻域聚合特征，在特征空间加入可控高斯噪声合成伪异常特征，仅训练轻量 `FeatureAdapter` 与 `Discriminator`。
+
+课程原始说明和评分代码分别见 `README.md`、`metrics.py`。实验协议、实际结果和历史记录见 `docs/EXPERIMENT_PLAN.md`、`PROGRESS.md`；报告草稿见 `docs/REPORT_OUTLINE.md`。
+
+## 环境与基础校验
 
 依赖以 `pyproject.toml` 和 `uv.lock` 为准，使用项目内环境；重建环境须按项目依赖审批规则进行：
 
@@ -9,10 +16,40 @@ uv sync --locked
 uv run --locked --no-sync python -m pytest -q
 uv run --locked --no-sync python check_metrics.py
 uv run --locked --no-sync python example_metrics.py
-uv run --locked --no-sync python -m scripts.summarize --experiment-id stfpm_base
 ```
 
-汇总读取已有的正式结果并写入汇总文件。原始数据、检查点及结果位于未跟踪目录，代码仓库本身不足以重建已有产物。已有实验的锁定源码门禁因锁定后增加汇总和可视化脚本而失败；不要重锁或绕过门禁冒充原始验证。完整训练、正式评测及再次运行须先检查协议与授权，具体入口使用 `uv run --locked --no-sync python -m scripts.run_all --help`。
+## STFPM 运行入口
+
+```bash
+uv run --locked --no-sync python -m scripts.summarize --experiment-id stfpm_base
+uv run --locked --no-sync python -m scripts.run_all --help
+```
+
+汇总读取已有的正式结果并写入汇总文件。原始数据、检查点及结果位于未跟踪目录，代码仓库本身不足以重建已有产物。已有 `stfpm_base` 实验的锁定源码门禁因锁定后增加汇总和可视化脚本而失败；不要重锁或绕过门禁冒充原始验证。
+
+## SimpleNet 运行入口（`feat/simplenet` 分支）
+
+1. **仅正常训练图冒烟测试**（不触碰测试集，`SMOKE_ONLY` 标记）：
+
+```bash
+uv run --locked --no-sync python -m scripts.simplenet_train --config configs/simplenet.yaml --data-root dataset1 --category bottle --experiment-id simplenet_smoke_bottle --smoke
+```
+
+2. **正式流程（计划 → 学生确认并锁定 → 15 类训练 → 冻结清单 → 评测 → 消融 → 汇总）**：
+
+```bash
+uv run --locked --no-sync python -m scripts.simplenet_run_all --stage plan --config configs/simplenet.yaml --data-root dataset1 --experiment-id simplenet_base
+uv run --locked --no-sync python -m scripts.simplenet_run_all --stage lock --config configs/simplenet.yaml --data-root dataset1 --experiment-id simplenet_base --confirm-plan
+uv run --locked --no-sync python -m scripts.simplenet_run_all --stage train --config configs/simplenet.yaml --data-root dataset1 --experiment-id simplenet_base --device cuda
+uv run --locked --no-sync python -m scripts.simplenet_run_all --stage seal-checkpoints --config configs/simplenet.yaml --data-root dataset1 --experiment-id simplenet_base
+uv run --locked --no-sync python -m scripts.simplenet_run_all --stage evaluate --config configs/simplenet.yaml --data-root dataset1 --experiment-id simplenet_base --device cuda
+uv run --locked --no-sync python -m scripts.simplenet_run_all --stage ablation --config configs/simplenet.yaml --data-root dataset1 --experiment-id simplenet_base --device cuda
+uv run --locked --no-sync python -m scripts.simplenet_summarize --experiment-id simplenet_base
+```
+
+> **防泄漏硬约束**：`noise_std`（$\sigma = 0.015$）、`gaussian_sigma`（基线 `0.0`，消融 `4.0`）、轮数与学习率等超参必须在任何真实测试集推理前完成锁定；禁止根据测试分数或热图微调参数。
+
+## 可视化（仅消费已有预测）
 
 可视化指定已有预测，使用所选样本共享色标，不重新推理或修改评分文件。输出目录应单独指定；图名已存在时拒绝覆盖。例如：
 

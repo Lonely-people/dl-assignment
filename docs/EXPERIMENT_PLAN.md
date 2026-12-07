@@ -1,5 +1,28 @@
 # 实验计划与锁定记录
 
+## SimpleNet 待确认实验计划（`feat/simplenet` 分支，状态：NOT_LOCKED / NOT_RUN）
+
+- **实验 ID**：`simplenet_base`（配置文件 `configs/simplenet.yaml`）。
+- **原理与可训练部分**：
+  - 冻结骨干：`torchvision` `wide_resnet50_2`（`Wide_ResNet50_2_Weights.IMAGENET1K_V1`），截断至 `layer3`（`eval()` 且 `requires_grad=False`）。
+  - 局部邻域聚合：提取 `layer2`（512 通道，40×40）与 `layer3`（1024 通道，20×20），各自做 `3×3` 邻域平均池化（`stride=1, padding=1`），将 `layer3` 双线性插值（`align_corners=False`）对齐至 `40×40` 后拼接为 1536 维局部特征。
+  - 可训练模块（每类独立随机初始化、仅在 `train/good` 上训练）：
+    - `FeatureAdapter`：`Linear(1536, 1536, bias=False)`（2,359,296 参数）；
+    - `Discriminator`：`Linear(1536, 1024) → BatchNorm1d(1024) → LeakyReLU(0.2) → Linear(1024, 1, bias=False)`（1,576,960 参数）；
+    - 总可训练参数：**3,936,256**。
+  - 伪异常生成与损失：在 Adapter 输出空间施加可控高斯噪声 $\epsilon \sim \mathcal{N}(0, \sigma^2 I)$（锁定 $\sigma = 0.015$，`mix_noise = 1`），在 FP32 下使用截断 L1 损失（$th^+ = 0.5$，$th^- = -0.5$）。
+- **锁定前训练与评测配置（待学生确认）**：
+  - 数据：`320×320` 双线性预处理，ImageNet 均值/标准差，仅 `train/good`（`validation=none`, `train_augmentation=none`）。
+  - 优化：`seed=42`，`epochs=40`，`batch_size=16`，`drop_last=true`，`AdamW`（Adapter `lr=1e-4`、Discriminator `lr=2e-4`、`weight_decay=1e-5`、`betas=[0.9, 0.999]`），余弦退火至 `min_lr=1e-6`，`AMP=true`，`checkpoint_rule=last_epoch`。
+  - 推理与评分：不加噪声，输出 `-D(G(x))` 经两阶段双线性插值（`align_corners=False`）恢复至原图尺寸 `orig_hw`，保存 `float32` 连续 `.npy`，图像分数取 `max_after_restore`。基线禁用后处理高斯平滑（`eval.gaussian_sigma=0.0`），以严格对齐纯连续 Pixel AUROC 协议。
+- **预登记零训练推理消融**：
+  - `gaussian_smoothing`：复用 `simplenet_base` 冻结 checkpoint，仅将推理端上采样后平滑设为 `gaussian_sigma=4.0`，在预选三类 `[bottle, carpet, screw]` 上比较“纯连续双线性 vs 原论文平滑”对 Image/Pixel AUROC 的影响。
+- **已知注意事项（锁定门禁）**：
+  - $\sigma$（`noise_std`）等超参对部分类别敏感，必须在执行 `lock` 阶段及首次测试集推理前统一锁定，严禁基于测试集 AUROC 调参或按类别单独调整 $\sigma$。
+  - 本分支当前仅完成代码实现与离线/fixture 单元测试，尚未下载 `wide_resnet50_2` 预训练权重或运行真实 MVTec AD 训练/评测（均标为 `NOT_RUN`）。
+
+---
+
 ## P7 主结果复核（2026-12-03，本轮）
 
 - 15 类正式评价产物已在磁盘（`runs/stfpm_base/<category>/`），生成时间 00:36–00:54，晚于 00:33 的 `checkpoint_manifest.json`。本轮独立只读复核：sample_id 覆盖与题目一致（1725 张），map 形状/dtype 正确，`metrics.json` 的 checkpoint 哈希等于冻结清单，课程函数对已保存产物重算 **逐位相等**。复核细节见 `PROGRESS.md` 顶部条目。

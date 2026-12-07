@@ -1,3 +1,25 @@
+## SimpleNet 分支实现与离线测试（2026-12-07，`feat/simplenet`）
+
+- 状态：DONE（代码、配置、单元测试与文档更新完成）；真实数据训练与正式评测 `NOT_RUN`（等待学生确认 `docs/EXPERIMENT_PLAN.md` 中的参数后执行 `--stage lock --confirm-plan`）。
+- 新建分支：`feat/simplenet`（切自 `main` `9053b31`）。
+- 新增/修改文件：
+  - 核心包：`simplenet/__init__.py`、`simplenet/config.py`、`simplenet/model.py`、`simplenet/losses.py`、`simplenet/anomaly_map.py`、`simplenet/locking.py`、`simplenet/trainer.py`、`simplenet/evaluator.py`
+  - 配置与脚本：`configs/simplenet.yaml`、`scripts/simplenet_train.py`、`scripts/simplenet_evaluate.py`、`scripts/simplenet_run_all.py`、`scripts/simplenet_summarize.py`；微调 `scripts/visualize.py` 以兼容有符号连续异常图色标
+  - 测试：`tests/test_simplenet_config.py`、`tests/test_simplenet_model.py`、`tests/test_simplenet_loss_and_map.py`、`tests/test_simplenet_trainer_and_eval.py`、`tests/test_simplenet_cli.py`
+  - 文档：`PROJECT_README.md`、`PROGRESS.md`、`docs/EXPERIMENT_PLAN.md`、`docs/SOURCES.md`、`docs/AI_USAGE.md`、`docs/REPORT_OUTLINE.md`
+- 实际命令与验证结果：
+  - `uv run --locked --no-sync python -m pytest tests/test_simplenet_*.py -q` → **24 passed in 7.57s**
+  - `uv run --locked --no-sync python -m pytest -q` → **212 passed in 27.22s**（包含原有 STFPM 188 项 + SimpleNet 24 项，全部离线/人工 fixture）
+  - `uv run --locked --no-sync python check_metrics.py` → **Ran 8 tests, OK**
+  - `uv run --locked --no-sync python example_metrics.py` → Image AUROC 1.0000 / Pixel AUROC 0.8000
+  - 四个 SimpleNet CLI 脚本 `--help` 均正常退出 0；环境特征形状检查确认 `wide_resnet50_2` 在 `320×320` 下 `layer2` 为 `(B,512,40,40)`、`layer3` 为 `(B,1024,20,20)`，拼接为 1536 维，可训练参数 3,936,256（Adapter 2,359,296 + Discriminator 1,576,960）。
+- 依赖变更：无（复用 `pyproject.toml` 与 `uv.lock` 现有依赖，未改 `metrics.py`）。
+- 阻塞/待办：
+  - `~/.cache/torch/hub/checkpoints/` 目前仅缓存 `resnet18-f37072fd.pth`，尚未下载 `wide_resnet50_2-95faca4d.pth`。
+  - 未触碰真实 MVTec AD 测试集或 mask；正式训练与评测前需先由学生审阅并锁定 `configs/simplenet.yaml`（含 `noise_std=0.015`、`gaussian_sigma=0.0` 及 `gaussian_smoothing` 消融）。
+
+---
+
 ## P8 — 可视化与交付材料（2026-12-03）
 
 - 状态：IN_PROGRESS；可视化入口、复现说明、来源、AI 使用说明和报告骨架已准备，等待学生核对案例及最终报告。

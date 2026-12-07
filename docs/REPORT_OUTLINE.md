@@ -6,7 +6,13 @@
 
 ## 方法与实验设置
 
+### 主方法 A：STFPM（`main` 分支）
+
 冻结 ImageNet 预训练 ResNet18 Teacher，随机初始化 Student；对 layer1、layer2、layer3 的通道归一化特征做匹配。推理时对各层差异图插值后相乘，再恢复原图尺寸并取最大值作为图像分数。输入 320×320；AdamW、batch 16、50 epochs、seed 42、AMP、cosine 调度，固定最终轮 checkpoint。每类训练 2,782,784 个 Student 参数，drop_last 丢弃数量逐类见 `train_summary.json`。这与论文的训练设置不同。
+
+### 对比/扩展方法 B：SimpleNet（`feat/simplenet` 分支，待锁定与实测）
+
+冻结 ImageNet 预训练 `wide_resnet50_2` 提取 `layer2`、`layer3` 特征并做 `3×3` 局部邻域平均聚合（1536 维），仅训练 `FeatureAdapter`（2,359,296 参数）与 2 层 MLP `Discriminator`（1,576,960 参数，合计 3,936,256 参数），通过固定标准差 $\sigma=0.015$ 的特征空间高斯噪声合成伪异常特征并采用截断 L1 损失。基线采用纯连续双线性上采样至原图尺寸（`align_corners=False`，`gaussian_sigma=0.0`），并预登记 `gaussian_sigma=4.0` 的零训练推理消融（仅限先验选定的 `bottle, carpet, screw`），待学生确认锁定后执行真实训练与评测。
 
 环境记录为 Ubuntu 22.04.5、Python 3.12.16、torch 2.9.1+cu128、RTX 4060 Laptop GPU（8186822656 bytes 显存）。15 类实际训练计时总和 2127.62 秒；逐类显存、时间和损失见 `runs/stfpm_base/<category>/`。训练损失后期下降及固定正常图检查见 `PROGRESS.md`，不是测试集验证。
 
