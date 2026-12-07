@@ -1,3 +1,21 @@
+## SimpleNet 冒烟与 bottle 正常训练预实验（2026-12-07，`feat/simplenet`）
+
+- 状态：DONE（仅使用 `bottle/train/good`，未读取任何测试集或 mask）；**正式实验尚未锁定**（阻塞于 `/home` 仅余 6.7 GiB 磁盘空间，等待学生确认存储方案与锁定参数）。
+- 执行命令（真实运行，exit 0）：
+  - `uv run --locked --no-sync python -m scripts.simplenet_train --config configs/simplenet.yaml --data-root dataset1 --category bottle --experiment-id simplenet_smoke_bottle --smoke --device cuda`
+  - `uv run --locked --no-sync python -u -m scripts.simplenet_train --config configs/simplenet.yaml --data-root dataset1 --category bottle --experiment-id simplenet_pilot_bottle --device cuda`
+- 实测结果：
+  - 下载 `wide_resnet50_2-95faca4d.pth` 至 `~/.cache/torch/hub/checkpoints/` 成功。
+  - **显存与速度**（`bottle`，209 张 `train/good`，`batch_size=16`，`drop_last=true` 丢弃 1 张/epoch，AMP=true）：
+    - 1 epoch 冒烟：13 步、0 次跳过，耗时 **2.57 秒**；`max_memory_allocated` **1,078,119,424 bytes**（约 1.00 GiB），`max_memory_reserved` **1,449,132,032 bytes**（约 1.35 GiB）。
+    - 40 轮正常训练预实验（`simplenet_pilot_bottle`，`smoke_only=false`，仅用于收敛诊断）：520 步、0 次跳过，总耗时 **115.69 秒**；总损失从第 1 轮 `1.256931`（`true=0.4702, fake=0.7867`）单调收敛至第 40 轮 `0.071815`（`true=0.0318, fake=0.0400`），第 35–40 轮趋于平台（`0.073838` → `0.071815`）。按 15 类合计 8,840 步外推训练耗时约 33 分钟（仅估算，未计评测）。
+- 磁盘与内存实测风险：
+  - `runs/simplenet_pilot_bottle`（`save_every=10`，5 个 `.pt` 文件）占 **226 MiB**；15 类全部训练预计需要约 **3.4 GiB** checkpoint 空间；若同时开启 `save_raw_maps=true`（15 类原尺寸 float32 `.npy` 约 6.0 GiB + 3 类平滑消融约 1.37 GiB），总需求约 10.8 GiB，超过当前 `/home` 剩余的 **6.7 GiB**。
+  - 当前系统内存 `available` 为 5.7 GiB（Swap 6.9 GiB 空闲），子进程精确 `pixel_auroc` 仍需按类运行并及时归还内存。
+- 阻塞/下一步：等待学生确认配置（是否将 `save_every` 调为 `40`、以及 `--runs-dir` / `maps/` 归档或 `save_raw_maps` 方案）并批准后，再执行 `plan` → `lock --confirm-plan` → `train` → `seal-checkpoints` → `evaluate` → `ablation`。
+
+---
+
 ## SimpleNet 分支实现与离线测试（2026-12-07，`feat/simplenet`）
 
 - 状态：DONE（代码、配置、单元测试与文档更新完成）；真实数据训练与正式评测 `NOT_RUN`（等待学生确认 `docs/EXPERIMENT_PLAN.md` 中的参数后执行 `--stage lock --confirm-plan`）。

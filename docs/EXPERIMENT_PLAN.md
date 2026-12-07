@@ -19,7 +19,8 @@
   - `gaussian_smoothing`：复用 `simplenet_base` 冻结 checkpoint，仅将推理端上采样后平滑设为 `gaussian_sigma=4.0`，在预选三类 `[bottle, carpet, screw]` 上比较“纯连续双线性 vs 原论文平滑”对 Image/Pixel AUROC 的影响。
 - **已知注意事项（锁定门禁）**：
   - $\sigma$（`noise_std`）等超参对部分类别敏感，必须在执行 `lock` 阶段及首次测试集推理前统一锁定，严禁基于测试集 AUROC 调参或按类别单独调整 $\sigma$。
-  - 本分支当前仅完成代码实现与离线/fixture 单元测试，尚未下载 `wide_resnet50_2` 预训练权重或运行真实 MVTec AD 训练/评测（均标为 `NOT_RUN`）。
+  - 本分支已完成代码实现、离线/fixture 单元测试，以及仅使用 `bottle/train/good` 的 1 epoch 冒烟（`simplenet_smoke_bottle`，2.57s，`max_memory_allocated` 1.00 GiB / `max_memory_reserved` 1.35 GiB）与 40 轮收敛预实验（`simplenet_pilot_bottle`，115.69s，loss `1.256931` → `0.071815`）。
+  - 当前 `/home` 仅余 **6.7 GiB** 可用空间，低于 15 类 `save_every=10` checkpoints（约 3.4 GiB）与原尺寸 `.npy` 异常图（约 6.0 GiB + 消融约 1.37 GiB）之和，正式锁定前须由学生决定存储策略（如调整 `save_every`、使用其他挂载盘的 `--runs-dir`、或逐类归档/关闭 `save_raw_maps`）。真实测试集训练与评测仍标记为 `NOT_RUN`。
 
 ---
 
