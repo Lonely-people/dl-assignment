@@ -1,3 +1,27 @@
+## SimpleNet 正式锁定、15 类训练、评测、消融与汇总（2026-12-07，`feat/simplenet`）
+
+- 状态：DONE（`simplenet_base` 全部 15 类正式训练、checkpoint 清单冻结、子进程课程指标评测、`gaussian_smoothing` 推理消融及汇总均已完成，`lock_check_error: null`）。
+- 存储位置：`--runs-dir /media/nyans/OS/dl-assignment-runs`（总占用 **11 GiB**，保留全部 checkpoints、原尺寸 float32 `.npy` 异常图及消融产物）。
+- 执行命令（真实运行，exit 0）：
+  ```bash
+  uv run --locked --no-sync python -m scripts.simplenet_run_all --stage plan --config configs/simplenet.yaml --data-root dataset1 --experiment-id simplenet_base --runs-dir /media/nyans/OS/dl-assignment-runs
+  uv run --locked --no-sync python -m scripts.simplenet_run_all --stage lock --config configs/simplenet.yaml --data-root dataset1 --experiment-id simplenet_base --runs-dir /media/nyans/OS/dl-assignment-runs --confirm-plan
+  uv run --locked --no-sync python -u -m scripts.simplenet_run_all --stage train --config configs/simplenet.yaml --data-root dataset1 --experiment-id simplenet_base --runs-dir /media/nyans/OS/dl-assignment-runs --device cuda
+  uv run --locked --no-sync python -m scripts.simplenet_run_all --stage seal-checkpoints --config configs/simplenet.yaml --data-root dataset1 --experiment-id simplenet_base --runs-dir /media/nyans/OS/dl-assignment-runs
+  uv run --locked --no-sync python -u -m scripts.simplenet_run_all --stage evaluate --config configs/simplenet.yaml --data-root dataset1 --experiment-id simplenet_base --runs-dir /media/nyans/OS/dl-assignment-runs --device cuda
+  uv run --locked --no-sync python -u -m scripts.simplenet_run_all --stage ablation --config configs/simplenet.yaml --data-root dataset1 --experiment-id simplenet_base --runs-dir /media/nyans/OS/dl-assignment-runs --device cuda
+  uv run --locked --no-sync python -m scripts.simplenet_summarize --experiment-id simplenet_base --runs-dir /media/nyans/OS/dl-assignment-runs
+  ```
+- 训练实测统计（15 类，各 40 epochs）：
+  - `n_train` 合计 **3,629**；总优化步数 **8,840**，AMP 跳过步数 **0**，总训练耗时 **2335.85 秒**。
+  - 训练峰值显存：`max_memory_allocated` **1,314,600,448 bytes（约 1.22 GiB）**，`max_memory_reserved` **1,551,892,480 bytes（约 1.45 GiB）**。
+- 正式评测与汇总（`n_test_good=467`、`n_test_anomaly=1258`，合计 1,725 张；推理总耗时 **71.34 秒**、子进程指标耗时 **536.89 秒**、推理峰值显存 `484,150,272` bytes 约 461.7 MiB）：
+  - **15 类等权宏平均（先平均后舍入）：Image AUROC = 0.976336（0.9763），Pixel AUROC = 0.974427（0.9744）**。
+  - 逐类主结果表与 `gaussian_smoothing`（`gaussian_sigma=4.0` vs `0.0`）消融结果见 `docs/EXPERIMENT_PLAN.md` 及 `/media/nyans/OS/dl-assignment-runs/simplenet_base/results.md`。
+- 依赖与代码变更：无（锁定后未修改任何 `.py` 源码、`configs/simplenet.yaml`、`metrics.py` 或依赖）。
+
+---
+
 ## SimpleNet 冒烟与 bottle 正常训练预实验（2026-12-07，`feat/simplenet`）
 
 - 状态：DONE（仅使用 `bottle/train/good`，未读取任何测试集或 mask）；**正式实验尚未锁定**（阻塞于 `/home` 仅余 6.7 GiB 磁盘空间，等待学生确认存储方案与锁定参数）。

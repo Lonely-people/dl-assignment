@@ -1,26 +1,48 @@
 # 实验计划与锁定记录
 
-## SimpleNet 待确认实验计划（`feat/simplenet` 分支，状态：NOT_LOCKED / NOT_RUN）
+## SimpleNet 正式实验与锁定记录（`feat/simplenet` 分支，状态：COMPLETED）
 
-- **实验 ID**：`simplenet_base`（配置文件 `configs/simplenet.yaml`）。
-- **原理与可训练部分**：
+- **实验 ID**：`simplenet_base`（配置文件 `configs/simplenet.yaml`，存储目录 `/media/nyans/OS/dl-assignment-runs/simplenet_base`，共占 **11 GiB**，保留原始 float32 `.npy` 异常图 `raw_maps_retained: true`）。
+- **锁定状态**：按学生确认（方案 A + 锁定参数）于首次正式训练与测试前完成 `plan` → `lock --confirm-plan` → `train` → `seal-checkpoints` → `evaluate` → `ablation` → `simplenet_summarize`；`lock_check_error: null`，训练配置与推理/消融哈希完全分离且未改任何 `.py` 代码。
+- **原理与锁定配置**：
   - 冻结骨干：`torchvision` `wide_resnet50_2`（`Wide_ResNet50_2_Weights.IMAGENET1K_V1`），截断至 `layer3`（`eval()` 且 `requires_grad=False`）。
   - 局部邻域聚合：提取 `layer2`（512 通道，40×40）与 `layer3`（1024 通道，20×20），各自做 `3×3` 邻域平均池化（`stride=1, padding=1`），将 `layer3` 双线性插值（`align_corners=False`）对齐至 `40×40` 后拼接为 1536 维局部特征。
-  - 可训练模块（每类独立随机初始化、仅在 `train/good` 上训练）：
+  - 可训练模块（每类独立随机初始化、仅在 `train/good` 上训练，合计 **3,936,256** 参数）：
     - `FeatureAdapter`：`Linear(1536, 1536, bias=False)`（2,359,296 参数）；
-    - `Discriminator`：`Linear(1536, 1024) → BatchNorm1d(1024) → LeakyReLU(0.2) → Linear(1024, 1, bias=False)`（1,576,960 参数）；
-    - 总可训练参数：**3,936,256**。
-  - 伪异常生成与损失：在 Adapter 输出空间施加可控高斯噪声 $\epsilon \sim \mathcal{N}(0, \sigma^2 I)$（锁定 $\sigma = 0.015$，`mix_noise = 1`），在 FP32 下使用截断 L1 损失（$th^+ = 0.5$，$th^- = -0.5$）。
-- **锁定前训练与评测配置（待学生确认）**：
-  - 数据：`320×320` 双线性预处理，ImageNet 均值/标准差，仅 `train/good`（`validation=none`, `train_augmentation=none`）。
-  - 优化：`seed=42`，`epochs=40`，`batch_size=16`，`drop_last=true`，`AdamW`（Adapter `lr=1e-4`、Discriminator `lr=2e-4`、`weight_decay=1e-5`、`betas=[0.9, 0.999]`），余弦退火至 `min_lr=1e-6`，`AMP=true`，`checkpoint_rule=last_epoch`。
-  - 推理与评分：不加噪声，输出 `-D(G(x))` 经两阶段双线性插值（`align_corners=False`）恢复至原图尺寸 `orig_hw`，保存 `float32` 连续 `.npy`，图像分数取 `max_after_restore`。基线禁用后处理高斯平滑（`eval.gaussian_sigma=0.0`），以严格对齐纯连续 Pixel AUROC 协议。
-- **预登记零训练推理消融**：
-  - `gaussian_smoothing`：复用 `simplenet_base` 冻结 checkpoint，仅将推理端上采样后平滑设为 `gaussian_sigma=4.0`，在预选三类 `[bottle, carpet, screw]` 上比较“纯连续双线性 vs 原论文平滑”对 Image/Pixel AUROC 的影响。
-- **已知注意事项（锁定门禁）**：
-  - $\sigma$（`noise_std`）等超参对部分类别敏感，必须在执行 `lock` 阶段及首次测试集推理前统一锁定，严禁基于测试集 AUROC 调参或按类别单独调整 $\sigma$。
-  - 本分支已完成代码实现、离线/fixture 单元测试，以及仅使用 `bottle/train/good` 的 1 epoch 冒烟（`simplenet_smoke_bottle`，2.57s，`max_memory_allocated` 1.00 GiB / `max_memory_reserved` 1.35 GiB）与 40 轮收敛预实验（`simplenet_pilot_bottle`，115.69s，loss `1.256931` → `0.071815`）。
-  - 当前 `/home` 仅余 **6.7 GiB** 可用空间，低于 15 类 `save_every=10` checkpoints（约 3.4 GiB）与原尺寸 `.npy` 异常图（约 6.0 GiB + 消融约 1.37 GiB）之和，正式锁定前须由学生决定存储策略（如调整 `save_every`、使用其他挂载盘的 `--runs-dir`、或逐类归档/关闭 `save_raw_maps`）。真实测试集训练与评测仍标记为 `NOT_RUN`。
+    - `Discriminator`：`Linear(1536, 1024) → BatchNorm1d(1024) → LeakyReLU(0.2) → Linear(1024, 1, bias=False)`（1,576,960 参数）。
+  - 伪异常生成与优化：`noise_std = 0.015`、`mix_noise = 1`，截断 L1 损失（$th^+ = 0.5$，$th^- = -0.5$）；`320×320` 双线性输入、`seed=42`、`epochs=40`、`batch_size=16`、`drop_last=true`、`AdamW`（Adapter `lr=1e-4`、Discriminator `lr=2e-4`、`weight_decay=1e-5`）、余弦退火至 `1e-6`、`AMP=true`、`checkpoint_rule=last_epoch`。
+  - 推理与评分：不加噪声，`-D(G(x))` 经两阶段双线性插值（`align_corners=False`）恢复至 `orig_hw`，保存 `float32` 连续 `.npy`，图像分数取 `max_after_restore`；基线禁用后处理平滑（`gaussian_sigma=0.0`）。
+
+### SimpleNet 主实验结果表（真实产物，6 位小数；报告时统一 4 位并先平均后舍入）
+
+| 类别 | 训练图 | 正常测试 | 异常测试 | Image AUROC | Pixel AUROC |
+|---|---:|---:|---:|---:|---:|
+| carpet | 280 | 28 | 89 | 0.991172 | 0.978817 |
+| grid | 264 | 21 | 57 | 0.996658 | 0.982734 |
+| leather | 245 | 32 | 92 | 1.000000 | 0.990199 |
+| tile | 230 | 33 | 84 | 1.000000 | 0.942401 |
+| wood | 247 | 19 | 60 | 0.989474 | 0.939195 |
+| bottle | 209 | 20 | 63 | 0.999206 | 0.980062 |
+| cable | 224 | 58 | 92 | 0.984258 | 0.974370 |
+| capsule | 219 | 23 | 109 | 0.969685 | 0.987986 |
+| hazelnut | 391 | 40 | 70 | 1.000000 | 0.982139 |
+| metal_nut | 220 | 22 | 93 | 0.998534 | 0.989729 |
+| pill | 267 | 26 | 141 | 0.959356 | 0.979729 |
+| screw | 320 | 41 | 119 | 0.903669 | 0.981297 |
+| toothbrush | 60 | 12 | 30 | 0.861111 | 0.969429 |
+| transistor | 213 | 60 | 40 | 0.998750 | 0.955587 |
+| zipper | 240 | 32 | 119 | 0.993172 | 0.982732 |
+| **宏平均 (15)** | 3629 | 467 | 1258 | **0.976336** | **0.974427** |
+
+### 消融：`gaussian_smoothing`（复用同一 checkpoint，仅推理端 `gaussian_sigma: 0.0 -> 4.0`）
+
+| 类别 | Gaussian Sigma | Image AUROC | ΔImage | Pixel AUROC | ΔPixel |
+|---|---:|---:|---:|---:|---:|
+| carpet | 4.0 | 0.991172 | +0.000000 | 0.978972 | +0.000154 |
+| bottle | 4.0 | 1.000000 | +0.000794 | 0.980151 | +0.000089 |
+| screw | 4.0 | 0.904694 | +0.001025 | 0.982906 | +0.001608 |
+
+- 15 类训练合计 8,840 步、0 次跳过，训练总耗时 **2335.85 秒**（峰值显存 `1,314,600,448` bytes allocated / `1,551,892,480` bytes reserved）；推理总耗时 **71.34 秒**（峰值显存 `484,150,272` bytes），子进程课程指标耗时 **536.89 秒**。
 
 ---
 
