@@ -53,9 +53,10 @@ def render(experiment_dir: Path, data_root: Path, category: str, sample_ids: lis
             data_root / category / "ground_truth" / parts[2] / (Path(parts[3]).stem + "_mask.png"), hw, sample_id=sample_id
         )
         items.append((sample_id, image, mask, anomaly))
+    vmin = min(0.0, min(float(item[3].min()) for item in items))
     vmax = max(float(item[3].max()) for item in items)
-    if vmax <= 0:
-        vmax = 1.0
+    if vmax <= vmin:
+        vmax = vmin + 1.0
     output_dir.mkdir(parents=True, exist_ok=True)
     for sample_id, image, mask, anomaly in items:
         destination = output_dir / (sample_id.replace("/", "__") + ".png")
@@ -64,8 +65,8 @@ def render(experiment_dir: Path, data_root: Path, category: str, sample_ids: lis
         fig, axes = plt.subplots(1, 4, figsize=(14, 4), constrained_layout=True)
         axes[0].imshow(image); axes[0].set_title("Original")
         axes[1].imshow(mask, cmap="gray", vmin=0, vmax=1); axes[1].set_title("Ground truth")
-        heat = axes[2].imshow(anomaly, cmap="inferno", vmin=0, vmax=vmax); axes[2].set_title("Raw anomaly map")
-        axes[3].imshow(image); axes[3].imshow(anomaly, cmap="inferno", vmin=0, vmax=vmax, alpha=0.5); axes[3].set_title("Overlay")
+        heat = axes[2].imshow(anomaly, cmap="inferno", vmin=vmin, vmax=vmax); axes[2].set_title("Raw anomaly map")
+        axes[3].imshow(image); axes[3].imshow(anomaly, cmap="inferno", vmin=vmin, vmax=vmax, alpha=0.5); axes[3].set_title("Overlay")
         for ax in axes:
             ax.axis("off")
         fig.colorbar(heat, ax=axes[2:], label="Anomaly score (shared scale)")
