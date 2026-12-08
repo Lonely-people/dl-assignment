@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import pytest
 import torch
 
@@ -158,3 +160,139 @@ def test_predict_patch_scores_is_deterministic() -> None:
     assert s1.shape == (2, 1, 8, 8)
     assert s1.dtype == torch.float32
     assert torch.equal(s1, s2)
+
+
+# ---------------------------------------------------------------------------
+# GLASS（feat/simplenet-glass）：GAS 梯度引导合成 + LAS 图像合成
+# ---------------------------------------------------------------------------
+
+
+def _glass_model(*, las_enabled: bool = False, gas_steps: int = 3) -> SimpleNet:
+    backbone = BackboneExtractor.random_for_test("resnet18")
+    return build_simplenet(
+        backbone_name="resnet18",
+        layers=("layer2", "layer3"),
+        adapter_dim=256,
+        discriminator_hidden_dim=64,
+        noise_std=0.015,
+        synthesis_mode="glass",
+        gas_steps=gas_steps,
+        gas_step_scale=1.0,
+        gas_proj_min=0.5,
+        gas_proj_max=1.0,
+        las_enabled=las_enabled,
+        backbone=backbone,
+    )
+
+
+def test_gas_perturbation_lies_in_truncation_shell() -> None:
+    torch.manual_seed(23)
+    model = _glass_model()
+    model.train()
+    x = torch.randn(2, 3, 64, 64, generator=torch.Generator().manual_seed(3))
+    true_feats = model.adapt_features(model.extract_features(x))
+    fake = model._gas_synthesize(true_feats)
+    delta = (fake - true_feats.detach())
+    r_ref = model.noise_std * math.sqrt(model.adapter_dim)
+    norms = delta.norm(dim=1)
+    assert (norms >= 0.5 * r_ref - 1e-4).all()
+    assert (norms <= 1.0 * r_ref + 1e-4).all()
+    # 与正常特征存在实际差异（不是零扰动）
+    assert norms.min().item() > 0.0
+
+
+def test_gas_direction_moves_features_toward_anomalous_side() -> None:
+    """SimpleNet 判别器输出“正常度”，GAS 应降低 logit（推向异常侧）。"""
+    torch.manual_seed(29)
+    model = _glass_model()
+    model.train()
+    x = torch.randn(2, 3, 64, 64, generator=torch.Generator().manual_seed(4))
+    true_feats = model.adapt_features(model.extract_features(x))
+    fake = model._gas_synthesize(true_feats)
+    model.eval()
+    with torch.no_grad():
+        true_logit = model.discriminator(true_feats).mean().item()
+        fake_logit = model.discriminator(fake).mean().item()
+    assert fake_logit < true_logit
+
+
+def test_gas_synthesis_does_not_pollute_discriminator_bn_stats() -> None:
+    torch.manual_seed(31)
+    model = _glass_model()
+    model.train()
+    assert model.discriminator.bn.running_mean is not None
+    bn_mean_before = model.discriminator.bn.running_mean.clone()
+    bn_var_before = model.discriminator.bn.running_var.clone()
+    x = torch.randn(2, 3, 64, 64, generator=torch.Generator().manual_seed(5))
+    true_feats = model.adapt_features(model.extract_features(x))
+    _ = model._gas_synthesize(true_feats)
+    assert torch.equal(model.discriminator.bn.running_mean, bn_mean_before)
+    assert torch.equal(model.discriminator.bn.running_var, bn_var_before)
+    assert model.discriminator.training is True
+
+
+def test_glass_forward_returns_normal_and_fake_logits_and_updates_params() -> None:
+    torch.manual_seed(37)
+    model = _glass_model(las_enabled=True)
+    params = [*model.adapter.parameters(), *model.discriminator.parameters()]
+    before = {id(p): p.detach().clone() for p in params}
+    optimizer = torch.optim.AdamW(params, lr=1e-2)
+    x = torch.randn(3, 3, 64, 64, generator=torch.Generator().manual_seed(6))
+    model.train()
+    details = model.forward_train_details(x)
+    assert set(details) == {"true_logits", "fake_logits", "las_logits"}
+    assert details["true_logits"].shape[0] == 3 * 8 * 8
+    assert details["fake_logits"].shape[0] == 3 * 8 * 8
+    assert details["las_logits"] is not None and details["las_logits"].shape[0] > 0
+    loss = details["true_logits"].mean() + details["fake_logits"].mean() + details["las_logits"].mean()
+    optimizer.zero_grad(set_to_none=True)
+    loss.backward()
+    for p in params:
+        assert p.grad is not None and torch.isfinite(p.grad).all()
+    optimizer.step()
+    assert any(not torch.equal(p, before[id(p)]) for p in model.adapter.parameters())
+
+
+def test_glass_las_disabled_has_no_las_branch() -> None:
+    torch.manual_seed(41)
+    model = _glass_model(las_enabled=False)
+    model.train()
+    x = torch.randn(2, 3, 64, 64, generator=torch.Generator().manual_seed(7))
+    details = model.forward_train_details(x)
+    assert details["las_logits"] is None
+    assert details["fake_logits"].shape[0] == 2 * 8 * 8
+
+
+def test_gaussian_mode_unchanged_by_glass_fields() -> None:
+    """gaussian 模式下 forward_train 与派生的 details 的 fake_logits 完全一致。"""
+    torch.manual_seed(43)
+    backbone = BackboneExtractor.random_for_test("resnet18")
+    model = build_simplenet(
+        backbone_name="resnet18",
+        layers=("layer2", "layer3"),
+        adapter_dim=256,
+        discriminator_hidden_dim=64,
+        synthesis_mode="gaussian",
+        backbone=backbone,
+    )
+    model.train()
+    x = torch.randn(2, 3, 64, 64, generator=torch.Generator().manual_seed(8))
+    torch.manual_seed(101)
+    direct_true, direct_fake = model.forward_train(x)
+    torch.manual_seed(101)
+    details = model.forward_train_details(x)
+    assert torch.equal(direct_fake, details["fake_logits"])
+    assert torch.equal(direct_true, details["true_logits"])
+    assert details["las_logits"] is None
+
+
+def test_invalid_glass_construction_rejected() -> None:
+    backbone = BackboneExtractor.random_for_test("resnet18")
+    with pytest.raises(ValueError, match="mix_noise"):
+        build_simplenet(backbone_name="resnet18", mix_noise=2, synthesis_mode="glass", backbone=backbone)
+    with pytest.raises(ValueError, match="gas_steps"):
+        build_simplenet(backbone_name="resnet18", synthesis_mode="glass", gas_steps=0, backbone=backbone)
+    with pytest.raises(ValueError, match="gas_proj"):
+        build_simplenet(
+            backbone_name="resnet18", synthesis_mode="glass", gas_proj_min=2.0, gas_proj_max=1.0, backbone=backbone
+        )

@@ -42,8 +42,33 @@ _MODEL_KEYS = {
     "noise_std",
     "mix_noise",
 }
-_OPTIONAL_MODEL_KEYS = {"discriminator_norm"}
+_OPTIONAL_MODEL_KEYS = {"discriminator_norm", "synthesis"}
 _NORM_TYPES = ("batchnorm", "layernorm")
+_SYNTHESIS_MODES = ("gaussian", "glass")
+_SYNTHESIS_KEYS = {
+    "mode",
+    "gas_steps",
+    "gas_step_scale",
+    "gas_proj_min",
+    "gas_proj_max",
+    "las_enabled",
+    "las_area_min",
+    "las_area_max",
+    "las_beta_mean",
+    "las_beta_std",
+}
+_SYNTHESIS_DEFAULTS = {
+    "mode": "gaussian",
+    "gas_steps": 3,
+    "gas_step_scale": 1.0,
+    "gas_proj_min": 0.5,
+    "gas_proj_max": 1.0,
+    "las_enabled": False,
+    "las_area_min": 0.02,
+    "las_area_max": 0.15,
+    "las_beta_mean": 0.5,
+    "las_beta_std": 0.1,
+}
 _TRAIN_KEYS = {
     "epochs",
     "batch_size",
@@ -103,10 +128,10 @@ def _require_section(
     section = raw.get(name)
     if not isinstance(section, dict):
         raise ConfigError(f"配置缺少 `{name}` 段，或它不是映射。")
-    unknown = set(section) - allowed
+    unknown = set(section) - (set(allowed) | set(optional))
     if unknown:
         raise ConfigError(f"`{name}` 段存在未知字段：{sorted(unknown)}")
-    missing = (allowed - optional) - set(section)
+    missing = (set(allowed) - set(optional)) - set(section)
     if missing:
         raise ConfigError(f"`{name}` 段缺少字段：{sorted(missing)}")
     return section
@@ -194,6 +219,53 @@ def _validate_data(section: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _validate_synthesis(raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise ConfigError("model.synthesis 必须是映射。")
+    unknown = set(raw) - _SYNTHESIS_KEYS
+    if unknown:
+        raise ConfigError(f"model.synthesis 存在未知字段：{sorted(unknown)}")
+    merged = {**_SYNTHESIS_DEFAULTS, **raw}
+    mode = _require_choice(merged["mode"], _SYNTHESIS_MODES, "model.synthesis.mode")
+    gas_steps = merged["gas_steps"]
+    if not _is_int(gas_steps) or gas_steps < 1:
+        raise ConfigError(f"model.synthesis.gas_steps 必须是正整数，收到 {gas_steps!r}")
+    las_enabled = merged["las_enabled"]
+    if not isinstance(las_enabled, bool):
+        raise ConfigError("model.synthesis.las_enabled 必须是布尔值。")
+    if mode == "gaussian" and (las_enabled or gas_steps != _SYNTHESIS_DEFAULTS["gas_steps"]):
+        raise ConfigError("model.synthesis.mode='gaussian' 时 GAS/LAS 参数无意义；请显式使用 'glass' 或省略该段。")
+
+    gas_step_scale = _require_number(merged["gas_step_scale"], "model.synthesis.gas_step_scale", positive=True)
+    gas_proj_min = _require_number(merged["gas_proj_min"], "model.synthesis.gas_proj_min", positive=True)
+    gas_proj_max = _require_number(merged["gas_proj_max"], "model.synthesis.gas_proj_max", positive=True)
+    if gas_proj_max < gas_proj_min:
+        raise ConfigError(
+            f"model.synthesis.gas_proj_max ({gas_proj_max}) 不能小于 gas_proj_min ({gas_proj_min})"
+        )
+    area_min = _require_number(merged["las_area_min"], "model.synthesis.las_area_min", positive=True)
+    area_max = _require_number(merged["las_area_max"], "model.synthesis.las_area_max", positive=True)
+    if not 0.0 < area_min <= area_max < 1.0:
+        raise ConfigError(f"model.synthesis LAS 面积范围非法：{area_min} ~ {area_max}")
+    beta_mean = _require_number(merged["las_beta_mean"], "model.synthesis.las_beta_mean")
+    if beta_mean > 1.0:
+        raise ConfigError(f"model.synthesis.las_beta_mean 必须在 [0, 1] 内，收到 {beta_mean!r}")
+    beta_std = _require_number(merged["las_beta_std"], "model.synthesis.las_beta_std", positive=True)
+
+    return {
+        "mode": mode,
+        "gas_steps": int(gas_steps),
+        "gas_step_scale": gas_step_scale,
+        "gas_proj_min": gas_proj_min,
+        "gas_proj_max": gas_proj_max,
+        "las_enabled": las_enabled,
+        "las_area_min": area_min,
+        "las_area_max": area_max,
+        "las_beta_mean": beta_mean,
+        "las_beta_std": beta_std,
+    }
+
+
 def _validate_model(section: dict[str, Any]) -> dict[str, Any]:
     backbone = _require_choice(section["backbone"], _BACKBONES, "model.backbone")
     _require_choice(section["backbone_weights"], ("IMAGENET1K_V1",), "model.backbone_weights")
@@ -232,6 +304,11 @@ def _validate_model(section: dict[str, Any]) -> dict[str, Any]:
     # 仅非默认归一化写入模型哈希，确保原有 batchnorm 配置的 training_config_sha256 不变。
     if norm_type != "batchnorm":
         validated["discriminator_norm"] = norm_type
+    # 仅非基线合成方式写入模型哈希，保证 simplenet_base 等既有配置哈希逐位不变。
+    if "synthesis" in section:
+        synthesis = _validate_synthesis(section["synthesis"])
+        if synthesis["mode"] != "gaussian":
+            validated["synthesis"] = synthesis
     return validated
 
 
@@ -419,6 +496,11 @@ class Config:
     def discriminator_norm(self) -> str:
         return str(self.model.get("discriminator_norm", "batchnorm"))
 
+    @property
+    def synthesis(self) -> dict[str, Any]:
+        """合成的完整有效参数；未配置时返回基线（纯高斯噪声）默认值。"""
+        return {**_SYNTHESIS_DEFAULTS, **dict(self.model.get("synthesis", {}))}
+
     def ablation(self, name: str) -> dict[str, Any]:
         for entry in self.ablations:
             if entry["name"] == name:
@@ -438,6 +520,7 @@ class Config:
             "train": self.train,
             "eval": self.eval,
             "ablations": list(self.ablations),
+            "synthesis": self.synthesis,
             "effective": {
                 "optimizer": {
                     "name": self.train["optimizer"],

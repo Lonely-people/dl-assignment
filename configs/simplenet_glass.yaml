@@ -1,0 +1,75 @@
+# feat/simplenet-glass：在已锁定的 SimpleNet 基线上增加 GLASS 式伪异常协同合成。
+# 除 experiment.name、model.synthesis 与训练轮数外，其余字段与 configs/simplenet.yaml 一致，
+# 便于与 simplenet_base（320×320 高斯噪声基线）逐类对比。独立 experiment-id，不覆盖既有产物。
+experiment:
+  name: simplenet_glass
+  seed: 42
+
+data:
+  image_size: [320, 320]  # [H, W]
+  train_split: train/good
+  validation: none
+  train_augmentation: none
+  mean: [0.485, 0.456, 0.406]
+  std: [0.229, 0.224, 0.225]
+  interpolation: bilinear
+
+model:
+  backbone: wide_resnet50_2
+  backbone_weights: IMAGENET1K_V1
+  layers: [layer2, layer3]
+  patch_size: 3
+  adapter_dim: 1536
+  adapter_bias: false
+  discriminator_hidden_dim: 1024
+  noise_std: 0.015
+  mix_noise: 1
+  # 借鉴 GLASS (ECCV 2024)：GAS 特征空间梯度上升 + 截断投影，LAS 图像空间局部纹理叠加。
+  # GAS 先加高斯噪声（noise_std），再沿判别器“正常”方向上升，并把扰动范数截断到
+  # [gas_proj_min, gas_proj_max] * noise_std * sqrt(adapter_dim) 的环形壳层，贴近正常流形外缘。
+  synthesis:
+    mode: glass
+    gas_steps: 3
+    gas_step_scale: 1.0
+    gas_proj_min: 0.5
+    gas_proj_max: 1.0
+    las_enabled: true
+    las_area_min: 0.02
+    las_area_max: 0.15
+    las_beta_mean: 0.5
+    las_beta_std: 0.1
+
+train:
+  epochs: 40
+  batch_size: 16
+  drop_last: true
+  optimizer: adamw
+  learning_rate: 0.0001
+  discriminator_lr_mult: 2.0
+  weight_decay: 0.00001
+  betas: [0.9, 0.999]
+  scheduler: cosine
+  min_lr: 0.000001
+  th_plus: 0.5
+  th_minus: -0.5
+  amp: true
+  num_workers: 2
+  checkpoint_rule: last_epoch
+  save_every: 10
+
+eval:
+  batch_size: 8
+  amp: false
+  interpolation: bilinear
+  align_corners: false
+  gaussian_sigma: 0.0
+  image_score: max_after_restore
+  save_raw_maps: true
+
+# 零训练成本推理消融：复用本实验 checkpoint，只把推理端 gaussian_sigma 由 0.0 改为 4.0。
+# 类别沿用基线预设（bottle 物体 / carpet 纹理 / screw 细小结构）。
+ablation:
+  - name: gaussian_smoothing
+    categories: [bottle, carpet, screw]
+    gaussian_sigma: 4.0
+    reuse_baseline_checkpoint: true

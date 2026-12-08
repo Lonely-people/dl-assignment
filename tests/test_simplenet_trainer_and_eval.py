@@ -62,6 +62,7 @@ def _random_backbone(monkeypatch: pytest.MonkeyPatch):
 
     def _build(config):
         model_cfg = config.model
+        synthesis = config.synthesis
         return build_simplenet(
             backbone_name=model_cfg["backbone"],
             layers=model_cfg["layers"],
@@ -71,6 +72,16 @@ def _random_backbone(monkeypatch: pytest.MonkeyPatch):
             discriminator_hidden_dim=model_cfg["discriminator_hidden_dim"],
             noise_std=model_cfg["noise_std"],
             mix_noise=model_cfg["mix_noise"],
+            synthesis_mode=synthesis["mode"],
+            gas_steps=synthesis["gas_steps"],
+            gas_step_scale=synthesis["gas_step_scale"],
+            gas_proj_min=synthesis["gas_proj_min"],
+            gas_proj_max=synthesis["gas_proj_max"],
+            las_enabled=synthesis["las_enabled"],
+            las_area_min=synthesis["las_area_min"],
+            las_area_max=synthesis["las_area_max"],
+            las_beta_mean=synthesis["las_beta_mean"],
+            las_beta_std=synthesis["las_beta_std"],
             backbone=BackboneExtractor.random_for_test(model_cfg["backbone"]),
         )
 
@@ -161,3 +172,50 @@ def test_evaluate_category_end_to_end_and_rejects_random_backbone(tmp_path: Path
     assert len(saved_npy) == 2
     assert np.load(saved_npy[0]).shape == (24, 40) or np.load(saved_npy[1]).shape == (24, 40)
     assert np.load(saved_npy[0]).dtype == np.float32
+
+
+def test_glass_training_writes_las_loss_and_synthesis_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import simplenet.trainer as trainer_module
+
+    root = _build_data_root(tmp_path, n_train=5)
+    raw = yaml.safe_load((Path(__file__).parents[1] / "configs" / "simplenet_glass.yaml").read_text())
+    raw["data"]["image_size"] = [32, 32]
+    raw["model"].update({"backbone": "resnet18", "adapter_dim": None, "discriminator_hidden_dim": 64})
+    raw["train"].update({"epochs": 1, "batch_size": 2, "num_workers": 0, "amp": False})
+    raw["eval"]["batch_size"] = 2
+    raw["experiment"]["name"] = "simplenet_glass_test"
+    cfg_path = tmp_path / "cfg_glass.yaml"
+    cfg_path.write_text(yaml.safe_dump(raw))
+    config = load_config(str(cfg_path))
+
+    run_dir = tmp_path / "runs" / "glass" / CATEGORY
+    result = train_category(config, root, CATEGORY, run_dir, device="cpu")
+    assert result.epochs_completed == 1
+    assert result.steps == 2
+
+    csv_text = (run_dir / "train.csv").read_text().strip().splitlines()
+    header = csv_text[0].split(",")
+    assert "las_loss" in header
+    # LAS 分支在 glass+las_enabled 下应产生非零损失
+    las_index = header.index("las_loss")
+    assert float(csv_text[1].split(",")[las_index]) > 0.0
+
+    ckpt = torch.load(run_dir / "checkpoints" / "last.pt", weights_only=False)
+    assert ckpt["synthesis"]["mode"] == "glass"
+    assert ckpt["synthesis"]["las_enabled"] is True
+    summary = json.loads((run_dir / "train_summary.json").read_text())
+    assert summary["synthesis"]["mode"] == "glass"
+
+    # 同配置 epoch-boundary resume 应成功
+    ckpt["epoch"] = 0
+    ckpt["completed"] = False
+    ckpt["history"] = ckpt["history"][:0]
+    ckpt["steps"] = 0
+    ckpt["optimizer_updates"] = 0
+    torch.save(ckpt, run_dir / "checkpoints" / "last.pt")
+    resumed = train_category(
+        config, root, CATEGORY, run_dir, device="cpu", resume_from=run_dir / "checkpoints" / "last.pt", existing_run=True
+    )
+    assert resumed.epochs_completed == 1

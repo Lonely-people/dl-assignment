@@ -1,5 +1,18 @@
 # 实验计划与锁定记录
 
+## SimpleNet GLASS 协同合成实验（`simplenet_glass`，`feat/simplenet-glass` 分支，状态：PLAN / AWAITING_STUDENT_CONFIRMATION）
+
+- **实验 ID**：`simplenet_glass`（配置文件 `configs/simplenet_glass.yaml`，默认存储目录 `runs/simplenet_glass`）。
+- **研究问题**：在已锁定的 `simplenet_base` 上，把训练期伪异常来源从“各向同性高斯噪声”替换为 GLASS（Chen et al., ECCV 2024）的两路协同合成，能否改善对微弱缺陷的判别；判别器、损失与推理路径保持不变。
+- **改动范围（训练端，代码层 + 配置层）**：
+  - **GAS（特征空间，GLASS §3.2）**：先加 `noise_std=0.015` 的各向同性高斯噪声，再沿“判别器 logit **下降**”方向（等价于 GLASS 式 1 对异常损失的梯度上升）做 `gas_steps=3` 步归一化梯度步进，最后把扰动范数截断到 `[0.5, 1.0] * r_ref`（`r_ref = noise_std * sqrt(adapter_dim)`）的环形壳层，使合成异常贴近正常流形外缘。合成阶段判别器临时 `eval()`，不更新 BN 统计。
+  - **LAS（图像空间，GLASS §3.3）**：Perlin 型带限噪声生成 mask（面积 `[0.02, 0.15]`，按 256-bin Otsu 前景约束），从**同批另一张正常训练图**取纹理（不引入 DTD 外部数据），按 `beta ~ N(0.5, 0.1)` 截断到 `[0.1, 0.9]` 叠加；只对 mask 内 patch 计截断 L1 损失（`las_loss`）。
+  - 判别器、Adapter、优化器、40 epochs、batch 16、loss 阈值与推理规则与 `simplenet_base` 完全相同；`frozen backbone` 不变。
+- **对照关系**：`training_config_sha256` 因新增 `model.synthesis` 段而不同于基线（该段只在新配置出现），基线 `simplenet_base` 的哈希 `6a0bfdb9…` 逐位不变。单类损失与 AUROC 与 `simplenet_base` 同类别逐项比较。
+- **消融**：`gaussian_smoothing`（`gaussian_sigma: 0.0 → 4.0`），类别 bottle / carpet / screw，复用本实验 checkpoint。
+- **防泄漏**：训练只用各类 `train/good`；pilot 的损失收敛检查与表示坍缩检查都在训练图与随机人工张量上完成，不读任何 `test/` 图像或 `ground_truth/`。正式锁定与 15 类训练需学生在审阅本计划后确认再执行。
+- **Pilot 证据（已完成，真实运行）**：`bottle/train/good`，40 epochs，CUDA；损失 `1.9523 → 0.4662`（epoch 20）后趋于平台，`fake_loss 0.76 → 0.014`、`las_loss 0.52 → 0.11`，无 NaN；与失败的历史 `simplenet_manifold`（损失停滞在 ≈1.0、宏 Image AUROC 0.5066）形成对照。详见 `PROGRESS.md`。
+
 ## SimpleNet 正式实验与锁定记录（`feat/simplenet` 分支，状态：COMPLETED）
 
 - **实验 ID**：`simplenet_base`（配置文件 `configs/simplenet.yaml`，存储目录 `/media/nyans/OS/dl-assignment-runs/simplenet_base`，共占 **11 GiB**，保留原始 float32 `.npy` 异常图 `raw_maps_retained: true`）。

@@ -56,6 +56,7 @@ def stage_plan(config, experiment_dir: Path) -> int:
         "training_config_sha256": config.training_config_sha256,
         "categories": list(CATEGORIES),
         "model": config.model,
+        "synthesis": config.synthesis,
         "epochs": config.train["epochs"],
         "batch_size": config.train["batch_size"],
         "checkpoint_rule": config.train["checkpoint_rule"],

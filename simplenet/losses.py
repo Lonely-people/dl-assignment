@@ -29,3 +29,14 @@ def simplenet_loss(
     fake_loss = F.relu(fake_logits.float() - float(th_minus)).mean()
     total = true_loss + fake_loss
     return total, {"true_loss": true_loss, "fake_loss": fake_loss}
+
+
+def las_anomaly_loss(las_logits: torch.Tensor, *, th_minus: float = -0.5) -> torch.Tensor:
+    """LAS 分支的截断 L1 损失（GLASS 式 7 的局部监督，只对 mask 内 patch 计算）。
+
+    ``las_logits`` 已由调用方按异常 mask 筛选为 mask 内的 patch 输出 ``[M, 1]``；
+    沿用 SimpleNet 同一截断形式，避免引入新的损失超参。
+    """
+    if las_logits.ndim != 2 or las_logits.shape[1] != 1 or las_logits.shape[0] == 0:
+        raise ValueError(f"las_logits 形状必须为 [M, 1] (M>0)，收到 {tuple(las_logits.shape)}")
+    return F.relu(las_logits.float() - float(th_minus)).mean()

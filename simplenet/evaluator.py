@@ -53,6 +53,7 @@ def build_simplenet_from_checkpoint(
         discriminator_norm=model_cfg.get("discriminator_norm", "batchnorm"),
         noise_std=model_cfg["noise_std"],
         mix_noise=model_cfg["mix_noise"],
+        synthesis_mode=config.synthesis["mode"],
         backbone=extractor,
     )
     model.adapter.load_state_dict(checkpoint["adapter_state_dict"])

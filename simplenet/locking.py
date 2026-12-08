@@ -74,6 +74,7 @@ def build_lock_payload(config: Config, repo_root: Path, *, include_ablations: bo
         "categories": list(CATEGORIES),
         "checkpoint_rule": config.train["checkpoint_rule"],
         "epochs": config.train["epochs"],
+        "synthesis": config.synthesis,
         "eval_rule": config.eval,
     }
     payload["ablations"] = {

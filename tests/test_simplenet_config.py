@@ -13,6 +13,7 @@ CONFIG_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet.yaml"
 CONFIG_384_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_384.yaml"
 CONFIG_LN_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_layernorm.yaml"
 CONFIG_LN_384_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_layernorm_384.yaml"
+CONFIG_GLASS_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_glass.yaml"
 
 
 def _raw() -> dict:
@@ -139,3 +140,64 @@ def test_layernorm_configs_are_valid_and_distinct() -> None:
     assert ln_384_cfg.image_size == (384, 384)
     assert ln_384_cfg.training_config_sha256 == res384_cfg.training_config_sha256
     assert ln_cfg.training_config_sha256 != ln_384_cfg.training_config_sha256
+
+
+def test_glass_config_is_valid_and_distinct_from_base() -> None:
+    base_cfg = load_config(str(CONFIG_PATH))
+    glass_cfg = load_config(str(CONFIG_GLASS_PATH))
+    assert glass_cfg.name == "simplenet_glass"
+    assert glass_cfg.synthesis["mode"] == "glass"
+    assert glass_cfg.synthesis["las_enabled"] is True
+    assert glass_cfg.training_config_sha256 != base_cfg.training_config_sha256
+    # 基线的有效合成参数仍是纯高斯，且哈希与改动前逐位一致
+    assert base_cfg.synthesis["mode"] == "gaussian"
+    assert base_cfg.synthesis["las_enabled"] is False
+
+
+def test_synthesis_hash_only_changes_when_enabled() -> None:
+    raw = _raw()
+    baseline = validate_config(raw).training_config_sha256
+
+    # 写入显式 gaussian 段（与默认等价）不得改变基线哈希
+    explicit_gaussian = _raw()
+    explicit_gaussian["model"]["synthesis"] = {"mode": "gaussian"}
+    assert validate_config(explicit_gaussian).training_config_sha256 == baseline
+
+    # 启用 glass 必须改变训练哈希（影响训练结果的字段）
+    glass = _raw()
+    glass["model"]["synthesis"] = {"mode": "glass", "las_enabled": True}
+    assert validate_config(glass).training_config_sha256 != baseline
+
+    # 同一 glass 段的小改动（如 gas_steps）也应改变哈希
+    glass2 = _raw()
+    glass2["model"]["synthesis"] = {"mode": "glass", "las_enabled": True, "gas_steps": 4}
+    cfg1 = validate_config(glass)
+    cfg2 = validate_config(glass2)
+    assert cfg1.training_config_sha256 != cfg2.training_config_sha256
+
+
+def test_synthesis_invalid_fields_rejected() -> None:
+    raw = _raw()
+    raw["model"]["synthesis"] = {"mode": "bogus"}
+    with pytest.raises(ConfigError, match="mode"):
+        validate_config(raw)
+
+    raw = _raw()
+    raw["model"]["synthesis"] = {"mode": "glass", "unknown": 1}
+    with pytest.raises(ConfigError, match="未知字段"):
+        validate_config(raw)
+
+    raw = _raw()
+    raw["model"]["synthesis"] = {"mode": "glass", "gas_proj_min": 2.0, "gas_proj_max": 1.0}
+    with pytest.raises(ConfigError, match="gas_proj"):
+        validate_config(raw)
+
+    raw = _raw()
+    raw["model"]["synthesis"] = {"mode": "glass", "las_area_min": 0.4, "las_area_max": 0.2}
+    with pytest.raises(ConfigError, match="面积"):
+        validate_config(raw)
+
+    raw = _raw()
+    raw["model"]["synthesis"] = {"mode": "gaussian", "las_enabled": True}
+    with pytest.raises(ConfigError, match="gaussian"):
+        validate_config(raw)

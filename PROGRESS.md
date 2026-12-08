@@ -1,3 +1,26 @@
+## SimpleNet GLASS 协同合成：实现、单测与 bottle 收敛 pilot（2026-12-09，`feat/simplenet-glass`）
+
+- 状态：IN_PROGRESS（代码实现 + 单元测试 + bottle 真实数据 pilot 已完成；正式 15 类训练、锁定期与测试集评测**尚未**执行，等待学生确认计划）。
+- 分支基线：从 `feat/simplenet`（`d810053`）切出新分支 `feat/simplenet-glass`；独立 worktree `../dl-assignment-glass`，不干扰主工作树中运行中的 `simplenet_adapter_ln`。
+- 修改文件：
+  - `simplenet/las.py`（新增）：LAS 图像空间局部合成（带限噪声 mask + 256-bin Otsu 前景约束 + 同批正常图纹理 + `beta` 叠加，GLASS 式 3/4 的课程适配）。
+  - `simplenet/model.py`：新增 `synthesis_mode ∈ {gaussian, glass}`、`_truncate_norm`、`_gas_synthesize`、`forward_train_details`；`gaussian` 路径行为与改动前逐位一致。
+  - `simplenet/losses.py`：新增 `las_anomaly_loss`（mask 内 patch 的截断 L1）；`simplenet_loss` 未改。
+  - `simplenet/config.py`：新增可选 `model.synthesis` 段校验（仅非 gaussian 时写入训练哈希，基线哈希不变）；修复 `_require_section` 对 optional 字段的检查。
+  - `simplenet/trainer.py`、`simplenet/evaluator.py`、`simplenet/__init__.py`：接入合成参数、`las_loss` 日志列与 synthesis checkpoint 元数据。
+  - 新增 `configs/simplenet_glass.yaml`（`experiment.name: simplenet_glass`）；新增/扩展 `tests/test_simplenet_glass.py`、`test_simplenet_model.py`、`test_simplenet_config.py`、`test_simplenet_trainer_and_eval.py`；更新 `docs/EXPERIMENT_PLAN.md`、`docs/SOURCES.md`、`docs/AI_USAGE.md`。
+- 实测验证（真实运行）：
+  - `python -m pytest -q` → **232 passed in 29.81s**；`check_metrics.py` → Ran 8 tests OK；`example_metrics.py` → Image 1.0000 / Pixel 0.8000。
+  - 基线哈希不变：`configs/simplenet.yaml` 的 `training_config_sha256 = 6a0bfdb9…a9127`，与已锁定 `simplenet_base` 逐位一致。
+  - CUDA smoke（`bottle/train/good`，1 epoch，batch 16）：`loss=1.952309`（true 0.674 / fake 0.761 / **las 0.518**），12 次更新，9.1 s，`runs/simplenet_glass_smoke/`，SMOKE_ONLY。
+  - 40-epoch pilot（`runs/simplenet_glass_pilot40/bottle`，CUDA，约 3.5 min）：损失 `1.9523 → 0.4099`，epoch 30 起趋平台（`true 0.28 / fake 0.004 / las 0.12`），无 NaN、无 AMP 跳过。
+  - 表示坍缩检查（仅 `train/good` 8 张，CPU 推理）：patch 分数 std 0.435、逐图分数极差均值 1.752、全部有限，未见塌缩。
+  - 关键实现发现：SimpleNet 判别器输出“正常度”，GAS 必须沿 logit **下降**方向步进；早期若沿用“最大化正常置信度”会与 GLASS 方向相反（历史 `simplenet_manifold` 的 ≈1.0 损失停滞与 0.5066 宏 AUC 与之吻合）。
+- 依赖变更：无。
+- 下一步：学生审阅 `docs/EXPERIMENT_PLAN.md` 的 GLASS 方案 → `plan` → `lock --confirm-plan` → 15 类 `train`（CUDA，预计约 1 小时量级）→ `seal-checkpoints` → `evaluate` → `ablation` → `simplenet_summarize`，并与 `simplenet_base` 同类别逐项比较。pilot 产物为 `SMOKE_ONLY`/临时实验目录，不得作为正式结果。
+
+---
+
 ## SimpleNet 384×384 分辨率对照完整实验（2026-12-07，`feat/simplenet`）
 
 - 状态：DONE（`simplenet_res384` 独立实验的计划锁定、15 类正式训练、checkpoint 清单冻结、15 类子进程课程指标评测、`gaussian_smoothing` 推理消融及汇总均已完成，`lock_check_error: null`）。本实验仅作输入分辨率对照，不覆盖已锁定的 `simplenet_base`（320×320）主结果。

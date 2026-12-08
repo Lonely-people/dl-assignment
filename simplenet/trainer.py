@@ -28,7 +28,7 @@ from stfpm.trainer import (
 from stfpm.utils import Timer, cuda_memory_stats, make_generator, seed_worker, set_seed, write_json
 
 from .config import Config
-from .losses import simplenet_loss
+from .losses import las_anomaly_loss, simplenet_loss
 from .model import SimpleNet, build_simplenet, count_trainable_parameters
 
 CHECKPOINT_VERSION = 1
@@ -60,6 +60,7 @@ class TrainResult:
 
 def build_model_from_config(config: Config) -> SimpleNet:
     model_cfg = config.model
+    synthesis = config.synthesis
     return build_simplenet(
         backbone_name=model_cfg["backbone"],
         layers=model_cfg["layers"],
@@ -70,6 +71,16 @@ def build_model_from_config(config: Config) -> SimpleNet:
         discriminator_norm=model_cfg.get("discriminator_norm", "batchnorm"),
         noise_std=model_cfg["noise_std"],
         mix_noise=model_cfg["mix_noise"],
+        synthesis_mode=synthesis["mode"],
+        gas_steps=synthesis["gas_steps"],
+        gas_step_scale=synthesis["gas_step_scale"],
+        gas_proj_min=synthesis["gas_proj_min"],
+        gas_proj_max=synthesis["gas_proj_max"],
+        las_enabled=synthesis["las_enabled"],
+        las_area_min=synthesis["las_area_min"],
+        las_area_max=synthesis["las_area_max"],
+        las_beta_mean=synthesis["las_beta_mean"],
+        las_beta_std=synthesis["las_beta_std"],
     )
 
 
@@ -240,6 +251,7 @@ def train_category(
         "total_loss",
         "true_loss",
         "fake_loss",
+        "las_loss",
         "adapter_lr",
         "discriminator_lr",
         "steps",
@@ -259,6 +271,8 @@ def train_category(
         epoch_loss_sum = 0.0
         epoch_true_sum = 0.0
         epoch_fake_sum = 0.0
+        epoch_las_sum = 0.0
+        epoch_las_batches = 0
         epoch_samples = 0
         epoch_steps = 0
         epoch_updates = 0
@@ -268,17 +282,27 @@ def train_category(
             model.backbone.eval()
             optimizer.zero_grad(set_to_none=True)
             with torch.autocast(device_type=torch_device.type, enabled=use_amp):
-                true_logits, fake_logits = model.forward_train(images)
+                details = model.forward_train_details(images)
             loss, parts = simplenet_loss(
-                true_logits, fake_logits, th_plus=th_plus, th_minus=th_minus
+                details["true_logits"], details["fake_logits"], th_plus=th_plus, th_minus=th_minus
             )
+            # LAS 仅在 glass + las_enabled 时存在；其损失为 mask 内 patch 的截断项。
+            las_logits = details.get("las_logits")
+            if las_logits is not None:
+                las_loss = las_anomaly_loss(las_logits, th_minus=th_minus)
+                loss = loss + las_loss
+                epoch_las_sum += float(las_loss.detach()) * images.shape[0]
+                epoch_las_batches += 1
             if not torch.isfinite(loss):
                 raise TrainingError(f"epoch {epoch} 出现非有限损失 {loss.item()!r}，停止训练")
             scaler.scale(loss).backward()
             scaler.unscale_(optimizer)
-            for parameter in trainable_params:
-                if parameter.grad is not None and not torch.isfinite(parameter.grad).all():
-                    raise TrainingError(f"epoch {epoch} 出现非有限梯度，停止训练")
+            if not use_amp:
+                # AMP 模式下由 GradScaler 自行跳过 float16 溢出步并降低缩放因子；
+                # 在 scaler.step 之前拦截会阻断该机制，因此只在非 AMP 模式检查梯度有限性。
+                for parameter in trainable_params:
+                    if parameter.grad is not None and not torch.isfinite(parameter.grad).all():
+                        raise TrainingError(f"epoch {epoch} 出现非有限梯度，停止训练")
             if use_amp:
                 scale_before = scaler.get_scale()
                 scaler.step(optimizer)
@@ -308,6 +332,8 @@ def train_category(
         epoch_loss = epoch_loss_sum / epoch_samples
         epoch_true = epoch_true_sum / epoch_samples
         epoch_fake = epoch_fake_sum / epoch_samples
+        # LAS 按 batch 样本数加权平均；无 LAS 分支时记为 0.0，便于 CSV 始终保持同一 schema。
+        epoch_las = epoch_las_sum / epoch_samples if epoch_las_batches else 0.0
         scheduler.step()
         adapter_lr = float(optimizer.param_groups[0]["lr"])
         disc_lr = float(optimizer.param_groups[1]["lr"])
@@ -319,6 +345,7 @@ def train_category(
             "total_loss": epoch_loss,
             "true_loss": epoch_true,
             "fake_loss": epoch_fake,
+            "las_loss": epoch_las,
             "adapter_lr": adapter_lr,
             "discriminator_lr": disc_lr,
             "steps": epoch_steps,
@@ -334,8 +361,8 @@ def train_category(
             writer.writerow(row)
         print(
             f"[{category}] epoch {epoch + 1}/{total_epochs} loss={epoch_loss:.6f} "
-            f"(true={epoch_true:.4f}, fake={epoch_fake:.4f}) lr={adapter_lr:.2e} "
-            f"updates={epoch_updates} {seconds:.1f}s",
+            f"(true={epoch_true:.4f}, fake={epoch_fake:.4f}, las={epoch_las:.4f}) "
+            f"lr={adapter_lr:.2e} updates={epoch_updates} {seconds:.1f}s",
             flush=True,
         )
 
@@ -362,6 +389,7 @@ def train_category(
                 "name": model.backbone.backbone_name,
                 "source": model.backbone.source,
             },
+            "synthesis": dict(config.synthesis),
             "trainable_parameters": trainable,
             "adapter_parameters": adapter_params,
             "discriminator_parameters": disc_params,
@@ -402,6 +430,7 @@ def train_category(
         "backbone": model.backbone.backbone_name,
         "backbone_source": model.backbone.source,
         "noise_std": config.model["noise_std"],
+        "synthesis": dict(config.synthesis),
         "training_config_sha256": config.training_config_sha256,
         "smoke_only": smoke,
         "elapsed_seconds": timer.totals.get("epoch", 0.0),
