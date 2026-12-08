@@ -10,6 +10,7 @@ import yaml
 from simplenet.config import ConfigError, apply_overrides, load_config, validate_config
 
 CONFIG_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet.yaml"
+CONFIG_384_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_384.yaml"
 
 
 def _raw() -> dict:
@@ -114,3 +115,11 @@ def test_config_is_immutable_and_effective_has_dual_lrs() -> None:
     assert eff["effective"]["optimizer"]["adapter_lr"] == pytest.approx(1e-4)
     assert eff["effective"]["optimizer"]["discriminator_lr"] == pytest.approx(2e-4)
     assert eff["effective"]["scheduler"]["T_max"] == 40
+
+
+def test_res384_config_is_valid_and_distinct_from_base() -> None:
+    base_cfg = load_config(str(CONFIG_PATH))
+    res384_cfg = load_config(str(CONFIG_384_PATH))
+    assert res384_cfg.name == "simplenet_res384"
+    assert res384_cfg.image_size == (384, 384)
+    assert res384_cfg.training_config_sha256 != base_cfg.training_config_sha256

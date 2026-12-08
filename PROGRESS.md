@@ -1,3 +1,53 @@
+## SimpleNet 384×384 分辨率对照完整实验（2026-12-07，`feat/simplenet`）
+
+- 状态：DONE（`simplenet_res384` 独立实验的计划锁定、15 类正式训练、checkpoint 清单冻结、15 类子进程课程指标评测、`gaussian_smoothing` 推理消融及汇总均已完成，`lock_check_error: null`）。本实验仅作输入分辨率对照，不覆盖已锁定的 `simplenet_base`（320×320）主结果。
+- 存储位置：`--runs-dir /media/nyans/OS/dl-assignment-runs/simplenet_res384`（占 **11 GiB**，保留全部 checkpoints、原尺寸 float32 `.npy` 异常图 `raw_maps_retained: true` 及消融产物）。
+- 执行命令（真实运行）：
+  ```bash
+  uv run --locked --no-sync python -m scripts.simplenet_run_all --stage plan --config configs/simplenet_384.yaml --data-root dataset1 --experiment-id simplenet_res384 --runs-dir /media/nyans/OS/dl-assignment-runs
+  uv run --locked --no-sync python -m scripts.simplenet_run_all --stage lock --config configs/simplenet_384.yaml --data-root dataset1 --experiment-id simplenet_res384 --runs-dir /media/nyans/OS/dl-assignment-runs --confirm-plan
+  uv run --locked --no-sync python -u -m scripts.simplenet_run_all --stage train --config configs/simplenet_384.yaml --data-root dataset1 --experiment-id simplenet_res384 --runs-dir /media/nyans/OS/dl-assignment-runs --device cuda
+  uv run --locked --no-sync python -m scripts.simplenet_run_all --stage seal-checkpoints --config configs/simplenet_384.yaml --data-root dataset1 --experiment-id simplenet_res384 --runs-dir /media/nyans/OS/dl-assignment-runs
+  uv run --locked --no-sync python -u -m scripts.simplenet_run_all --stage evaluate --config configs/simplenet_384.yaml --data-root dataset1 --experiment-id simplenet_res384 --runs-dir /media/nyans/OS/dl-assignment-runs --device cuda
+  # 注：evaluate 在完成 carpet、grid、leather 后于 tile 发生 CUDA unspecified launch failure（此后新进程报 CUDA unknown error，torch.cuda.is_available()=False）；
+  # 由于 eval.amp=false 全程使用 FP32 推理，其余 12 类（toothbrush 及 tile..zipper）与消融改用独立进程 --device cpu 完成：
+  uv run --locked --no-sync python -u -m scripts.simplenet_evaluate --config configs/simplenet_384.yaml --data-root dataset1 --category toothbrush --experiment-id simplenet_res384 --runs-dir /media/nyans/OS/dl-assignment-runs --device cpu
+  for cat in tile wood bottle cable capsule hazelnut metal_nut pill screw transistor zipper; do
+    uv run --locked --no-sync python -u -m scripts.simplenet_evaluate --config configs/simplenet_384.yaml --data-root dataset1 --category "$cat" --experiment-id simplenet_res384 --runs-dir /media/nyans/OS/dl-assignment-runs --device cpu
+  done
+  uv run --locked --no-sync python -u -m scripts.simplenet_run_all --stage ablation --config configs/simplenet_384.yaml --data-root dataset1 --experiment-id simplenet_res384 --runs-dir /media/nyans/OS/dl-assignment-runs --device cpu
+  uv run --locked --no-sync python -m scripts.simplenet_summarize --experiment-id simplenet_res384 --runs-dir /media/nyans/OS/dl-assignment-runs
+  ```
+- 训练实测统计（15 类，各 40 epochs，384×384，CUDA）：
+  - `n_train` 合计 **3,629**；总优化步数 **8,840**，AMP 跳过步数 **0**，总训练耗时 **3074.87 秒**（约 51.2 分钟）。
+  - 训练峰值显存：`max_memory_allocated` **1,767,557,120 bytes（约 1.65 GiB）**，`max_memory_reserved` **2,174,746,624 bytes（约 2.03 GiB）**。
+- 正式评测与汇总（`n_test_good=467`、`n_test_anomaly=1258`，合计 1,725 张；推理总耗时 **347.44 秒**（3 类 CUDA + 12 类 CPU FP32）、子进程课程指标耗时 **797.27 秒**）：
+  - **15 类等权宏平均（先平均后舍入）：Image AUROC = 0.983828（0.9838），Pixel AUROC = 0.974154（0.9742）**。
+  - 对比 `simplenet_base`（320×320：Image `0.976336`、Pixel `0.974427`）：Image AUROC 提升 `+0.007492`，Pixel AUROC 变化 `-0.000273`。
+  - 逐类主结果表与 `gaussian_smoothing`（`gaussian_sigma=4.0` vs `0.0`）消融结果见 `docs/EXPERIMENT_PLAN.md` 及 `/media/nyans/OS/dl-assignment-runs/simplenet_res384/results.md`。
+- 依赖与代码变更：无（锁定后未修改任何 `.py` 源码、`configs/simplenet_384.yaml`、`metrics.py` 或依赖）。
+
+---
+
+## SimpleNet 384×384 分辨率对照配置与冒烟测试（2026-12-07，`feat/simplenet`）
+
+- 状态：DONE（仅完成配置、离线单测与 `bottle/train/good` 1-epoch CUDA 冒烟）；正式 384×384 锁定、训练与评测 `NOT_RUN`（需先经学生确认且不得覆盖已锁定的 `simplenet_base`）。
+- 修改/新增文件：
+  - 新增配置：[configs/simplenet_384.yaml](configs/simplenet_384.yaml)（`experiment.name: simplenet_res384`、`data.image_size: [384, 384]`，其余参数与 `configs/simplenet.yaml` 一致；原锁定基线配置保持不变）。
+  - 补充单测：[tests/test_simplenet_config.py](tests/test_simplenet_config.py)、[tests/test_simplenet_model.py](tests/test_simplenet_model.py)（校验 384×384 配置哈希与基线分离，以及 `wide_resnet50_2` 在 `384×384` 下 `layer2=(B,512,48,48)`、`layer3=(B,1024,24,24)`、聚合输出 `(B,1536,48,48)`）。
+- 执行命令与实测结果（真实运行，exit 0）：
+  - `uv run --locked --no-sync python -m pytest -q` → **214 passed in 29.39s**
+  - `uv run --locked --no-sync python check_metrics.py` → **Ran 8 tests in 0.022s, OK**
+  - `uv run --locked --no-sync python -m scripts.simplenet_train --config configs/simplenet_384.yaml --data-root dataset1 --category bottle --experiment-id simplenet_res384_smoke_bottle --smoke --device cuda`
+    - 仅读取 `bottle/train/good`（209 张，`batch_size=16`，`drop_last=true` 每轮丢弃 1 张，1 epoch，13 步，0 次跳过），标记 `smoke_only: true`。
+    - `training_config_sha256`：`d150805c720c75771c1a90555779eea2d5702dc043d8c3029e5713bc8f55c9d3`。
+    - 耗时 **3.42 秒**（`320×320` 同口径冒烟为 2.57 秒）；`final_total_loss = 1.373094`（`true_loss=0.486466`, `fake_loss=0.886628`）。
+    - 显存峰值：`max_memory_allocated = 1,480,948,736 bytes`（约 1.38 GiB，较 `320×320` 的 1.00 GiB 增加约 0.38 GiB），`max_memory_reserved = 2,023,751,680 bytes`（约 1.88 GiB），远低于 RTX 4060 Laptop GPU 8 GiB 上限。
+- 依赖变更：无。
+- 下一步：若需进一步执行 384×384 对照实验，须以独立 `--experiment-id`（如 `simplenet_res384`）和 `--runs-dir /media/nyans/OS/dl-assignment-runs` 先完成 `plan` → `lock --confirm-plan` 后再训练与评测，并注意按防泄漏规范该实验仅作输入分辨率对照研究，不用于替换已锁定主结果。
+
+---
+
 ## SimpleNet 正式锁定、15 类训练、评测、消融与汇总（2026-12-07，`feat/simplenet`）
 
 - 状态：DONE（`simplenet_base` 全部 15 类正式训练、checkpoint 清单冻结、子进程课程指标评测、`gaussian_smoothing` 推理消融及汇总均已完成，`lock_check_error: null`）。

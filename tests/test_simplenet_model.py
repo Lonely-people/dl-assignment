@@ -35,6 +35,20 @@ def test_wide_resnet50_2_trunk_and_aggregator_shapes() -> None:
     assert out.shape == (2, 1536, 40, 40)
 
 
+def test_wide_resnet50_2_trunk_and_aggregator_shapes_384() -> None:
+    trunk = ResNetTrunk("wide_resnet50_2").eval()
+    x = torch.randn(2, 3, 384, 384, generator=torch.Generator().manual_seed(1))
+    with torch.no_grad():
+        feats = trunk(x)
+    assert feats["layer1"].shape == (2, 256, 96, 96)
+    assert feats["layer2"].shape == (2, 512, 48, 48)
+    assert feats["layer3"].shape == (2, 1024, 24, 24)
+
+    agg = PatchAggregator(("layer2", "layer3"), patch_size=3)
+    out = agg(feats)
+    assert out.shape == (2, 1536, 48, 48)
+
+
 def test_backbone_is_frozen_and_stays_eval_under_parent_train() -> None:
     backbone = BackboneExtractor.random_for_test("resnet18")
     model = build_simplenet(

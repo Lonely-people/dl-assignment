@@ -46,6 +46,43 @@
 
 ---
 
+## SimpleNet 384×384 分辨率对照实验（`simplenet_res384`，状态：COMPLETED）
+
+- **实验 ID**：`simplenet_res384`（配置文件 `configs/simplenet_384.yaml`，存储目录 `/media/nyans/OS/dl-assignment-runs/simplenet_res384`，占 **11 GiB**，保留原始 float32 `.npy` 异常图 `raw_maps_retained: true`）。
+- **定位说明**：在 `simplenet_base`（320×320）完成锁定与正式评测后新增的独立输入分辨率对照实验（`384×384`，局部特征图 `48×48`），独立完成 `plan` → `lock --confirm-plan` → `train`（CUDA）→ `seal-checkpoints` → `evaluate`（前 3 类 CUDA，因 `tile` 处发生 `CUDA unspecified launch failure` 且后续新进程报 `CUDA unknown error`，其余 12 类及消融在 `eval.amp=false` FP32 口径下以 `--device cpu` 完成）→ `ablation` → `simplenet_summarize`，`lock_check_error: null`；不覆盖 `simplenet_base` 主结果。
+- **训练与评测开销**：15 类训练合计 8,840 步、0 次跳过，总耗时 **3074.87 秒**（峰值显存 `1,767,557,120` bytes allocated / `2,174,746,624` bytes reserved）；推理总耗时 **347.44 秒**（3 类 CUDA + 12 类 CPU FP32），子进程课程指标耗时 **797.27 秒**。
+
+### SimpleNet 384×384 主实验结果表（真实产物，6 位小数；报告时统一 4 位并先平均后舍入）
+
+| 类别 | 训练图 | 正常测试 | 异常测试 | Image AUROC | Pixel AUROC |
+|---|---:|---:|---:|---:|---:|
+| carpet | 280 | 28 | 89 | 0.994783 | 0.979756 |
+| grid | 264 | 21 | 57 | 1.000000 | 0.986252 |
+| leather | 245 | 32 | 92 | 1.000000 | 0.990177 |
+| tile | 230 | 33 | 84 | 0.999639 | 0.944383 |
+| wood | 247 | 19 | 60 | 0.990351 | 0.943688 |
+| bottle | 209 | 20 | 63 | 1.000000 | 0.981775 |
+| cable | 224 | 58 | 92 | 0.991192 | 0.970787 |
+| capsule | 219 | 23 | 109 | 0.985241 | 0.990243 |
+| hazelnut | 391 | 40 | 70 | 1.000000 | 0.980304 |
+| metal_nut | 220 | 22 | 93 | 0.996579 | 0.990883 |
+| pill | 267 | 26 | 141 | 0.966721 | 0.978999 |
+| screw | 320 | 41 | 119 | 0.945276 | 0.988663 |
+| toothbrush | 60 | 12 | 30 | 0.894444 | 0.971886 |
+| transistor | 213 | 60 | 40 | 0.997917 | 0.926838 |
+| zipper | 240 | 32 | 119 | 0.995273 | 0.987675 |
+| **宏平均 (15)** | 3629 | 467 | 1258 | **0.983828** | **0.974154** |
+
+### 384×384 消融：`gaussian_smoothing`（复用同一 checkpoint，仅推理端 `gaussian_sigma: 0.0 -> 4.0`）
+
+| 类别 | Gaussian Sigma | Image AUROC | ΔImage | Pixel AUROC | ΔPixel |
+|---|---:|---:|---:|---:|---:|
+| carpet | 4.0 | 0.995185 | +0.000401 | 0.980176 | +0.000421 |
+| bottle | 4.0 | 1.000000 | +0.000000 | 0.981961 | +0.000186 |
+| screw | 4.0 | 0.944251 | -0.001025 | 0.989666 | +0.001003 |
+
+---
+
 ## P7 主结果复核（2026-12-03，本轮）
 
 - 15 类正式评价产物已在磁盘（`runs/stfpm_base/<category>/`），生成时间 00:36–00:54，晚于 00:33 的 `checkpoint_manifest.json`。本轮独立只读复核：sample_id 覆盖与题目一致（1725 张），map 形状/dtype 正确，`metrics.json` 的 checkpoint 哈希等于冻结清单，课程函数对已保存产物重算 **逐位相等**。复核细节见 `PROGRESS.md` 顶部条目。
