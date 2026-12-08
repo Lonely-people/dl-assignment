@@ -202,10 +202,17 @@ class FeatureAdapter(nn.Module):
 class Discriminator(nn.Module):
     """轻量 2 层 MLP 判别器 D_psi：区分正常特征与高斯噪声伪异常特征。"""
 
-    def __init__(self, in_dim: int, hidden_dim: int = 1024) -> None:
+    def __init__(self, in_dim: int, hidden_dim: int = 1024, *, norm_type: str = "batchnorm") -> None:
         super().__init__()
+        if norm_type not in ("batchnorm", "layernorm"):
+            raise ValueError(f"不支持的判别器归一化类型 {norm_type!r}；可选 ['batchnorm', 'layernorm']")
+        self.norm_type = norm_type
         self.fc1 = nn.Linear(in_dim, hidden_dim)
-        self.bn = nn.BatchNorm1d(hidden_dim)
+        if norm_type == "batchnorm":
+            # 保留属性名 bn，确保与既有 BatchNorm1d checkpoint 完全兼容。
+            self.bn: nn.Module = nn.BatchNorm1d(hidden_dim)
+        else:
+            self.norm: nn.Module = nn.LayerNorm(hidden_dim)
         self.act = nn.LeakyReLU(0.2, inplace=True)
         self.fc2 = nn.Linear(hidden_dim, 1, bias=False)
         nn.init.xavier_normal_(self.fc1.weight)
@@ -213,7 +220,8 @@ class Discriminator(nn.Module):
         nn.init.xavier_normal_(self.fc2.weight)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        x = self.act(self.bn(self.fc1(x)))
+        norm_layer = self.bn if self.norm_type == "batchnorm" else self.norm
+        x = self.act(norm_layer(self.fc1(x)))
         return self.fc2(x)
 
 
@@ -229,6 +237,7 @@ class SimpleNet(nn.Module):
         adapter_dim: int | None = None,
         adapter_bias: bool = False,
         discriminator_hidden_dim: int = 1024,
+        discriminator_norm: str = "batchnorm",
         noise_std: float = 0.015,
         mix_noise: int = 1,
     ) -> None:
@@ -245,10 +254,13 @@ class SimpleNet(nn.Module):
         self.backbone = backbone
         self.aggregator = PatchAggregator(layer_tuple, patch_size=patch_size)
         self.adapter = FeatureAdapter(in_dim, out_dim, bias=adapter_bias)
-        self.discriminator = Discriminator(out_dim, hidden_dim=discriminator_hidden_dim)
+        self.discriminator = Discriminator(
+            out_dim, hidden_dim=discriminator_hidden_dim, norm_type=discriminator_norm
+        )
         self.layers = layer_tuple
         self.in_dim = in_dim
         self.adapter_dim = out_dim
+        self.discriminator_norm = self.discriminator.norm_type
         self.noise_std = float(noise_std)
         self.mix_noise = int(mix_noise)
 
@@ -321,6 +333,7 @@ def build_simplenet(
     adapter_dim: int | None = None,
     adapter_bias: bool = False,
     discriminator_hidden_dim: int = 1024,
+    discriminator_norm: str = "batchnorm",
     noise_std: float = 0.015,
     mix_noise: int = 1,
     backbone: BackboneExtractor | None = None,
@@ -333,6 +346,7 @@ def build_simplenet(
         adapter_dim=adapter_dim,
         adapter_bias=adapter_bias,
         discriminator_hidden_dim=discriminator_hidden_dim,
+        discriminator_norm=discriminator_norm,
         noise_std=noise_std,
         mix_noise=mix_noise,
     )

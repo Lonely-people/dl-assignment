@@ -11,6 +11,8 @@ from simplenet.config import ConfigError, apply_overrides, load_config, validate
 
 CONFIG_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet.yaml"
 CONFIG_384_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_384.yaml"
+CONFIG_LN_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_layernorm.yaml"
+CONFIG_LN_384_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_layernorm_384.yaml"
 
 
 def _raw() -> dict:
@@ -123,3 +125,17 @@ def test_res384_config_is_valid_and_distinct_from_base() -> None:
     assert res384_cfg.name == "simplenet_res384"
     assert res384_cfg.image_size == (384, 384)
     assert res384_cfg.training_config_sha256 != base_cfg.training_config_sha256
+
+
+def test_layernorm_configs_are_valid_and_distinct() -> None:
+    base_cfg = load_config(str(CONFIG_PATH))
+    res384_cfg = load_config(str(CONFIG_384_PATH))
+    ln_cfg = load_config(str(CONFIG_LN_PATH))
+    ln_384_cfg = load_config(str(CONFIG_LN_384_PATH))
+    assert ln_cfg.name == "simplenet_layernorm"
+    assert ln_cfg.image_size == (320, 320)
+    assert ln_cfg.training_config_sha256 == base_cfg.training_config_sha256
+    assert ln_384_cfg.name == "simplenet_layernorm_384"
+    assert ln_384_cfg.image_size == (384, 384)
+    assert ln_384_cfg.training_config_sha256 == res384_cfg.training_config_sha256
+    assert ln_cfg.training_config_sha256 != ln_384_cfg.training_config_sha256

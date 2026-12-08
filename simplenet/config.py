@@ -38,9 +38,12 @@ _MODEL_KEYS = {
     "adapter_dim",
     "adapter_bias",
     "discriminator_hidden_dim",
+    "discriminator_norm",
     "noise_std",
     "mix_noise",
 }
+_OPTIONAL_MODEL_KEYS = {"discriminator_norm"}
+_NORM_TYPES = ("batchnorm", "layernorm")
 _TRAIN_KEYS = {
     "epochs",
     "batch_size",
@@ -90,14 +93,20 @@ def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
-def _require_section(raw: Mapping[str, Any], name: str, allowed: set[str]) -> dict[str, Any]:
+def _require_section(
+    raw: Mapping[str, Any],
+    name: str,
+    allowed: set[str],
+    *,
+    optional: set[str] = frozenset(),
+) -> dict[str, Any]:
     section = raw.get(name)
     if not isinstance(section, dict):
         raise ConfigError(f"配置缺少 `{name}` 段，或它不是映射。")
     unknown = set(section) - allowed
     if unknown:
         raise ConfigError(f"`{name}` 段存在未知字段：{sorted(unknown)}")
-    missing = allowed - set(section)
+    missing = (allowed - optional) - set(section)
     if missing:
         raise ConfigError(f"`{name}` 段缺少字段：{sorted(missing)}")
     return section
@@ -200,11 +209,16 @@ def _validate_model(section: dict[str, Any]) -> dict[str, Any]:
     hidden_dim = section["discriminator_hidden_dim"]
     if not _is_int(hidden_dim) or hidden_dim <= 0:
         raise ConfigError(f"model.discriminator_hidden_dim 必须是正整数，收到 {hidden_dim!r}")
+    norm_type = _require_choice(
+        section.get("discriminator_norm", "batchnorm"),
+        _NORM_TYPES,
+        "model.discriminator_norm",
+    )
     noise_std = _require_number(section["noise_std"], "model.noise_std", positive=True)
     mix_noise = section["mix_noise"]
     if not _is_int(mix_noise) or mix_noise <= 0:
         raise ConfigError(f"model.mix_noise 必须是正整数，收到 {mix_noise!r}")
-    return {
+    validated: dict[str, Any] = {
         "backbone": backbone,
         "backbone_weights": section["backbone_weights"],
         "layers": layers,
@@ -215,6 +229,10 @@ def _validate_model(section: dict[str, Any]) -> dict[str, Any]:
         "noise_std": noise_std,
         "mix_noise": int(mix_noise),
     }
+    # 仅非默认归一化写入模型哈希，确保原有 batchnorm 配置的 training_config_sha256 不变。
+    if norm_type != "batchnorm":
+        validated["discriminator_norm"] = norm_type
+    return validated
 
 
 def _validate_train(section: dict[str, Any]) -> dict[str, Any]:
@@ -397,6 +415,10 @@ class Config:
     def layers(self) -> tuple[str, ...]:
         return tuple(self.model["layers"])
 
+    @property
+    def discriminator_norm(self) -> str:
+        return str(self.model.get("discriminator_norm", "batchnorm"))
+
     def ablation(self, name: str) -> dict[str, Any]:
         for entry in self.ablations:
             if entry["name"] == name:
@@ -452,7 +474,7 @@ def validate_config(raw: Mapping[str, Any]) -> Config:
         raise ConfigError(f"配置顶层存在未知段：{sorted(unknown)}")
     experiment = _validate_experiment(_require_section(raw, "experiment", _EXPERIMENT_KEYS))
     data = _validate_data(_require_section(raw, "data", _DATA_KEYS))
-    model = _validate_model(_require_section(raw, "model", _MODEL_KEYS))
+    model = _validate_model(_require_section(raw, "model", _MODEL_KEYS, optional=_OPTIONAL_MODEL_KEYS))
     train = _validate_train(_require_section(raw, "train", _TRAIN_KEYS))
     eval_section = _validate_eval(_require_section(raw, "eval", _EVAL_KEYS))
     ablations = _validate_ablations(raw.get("ablation"))

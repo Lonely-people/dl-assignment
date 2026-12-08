@@ -67,6 +67,7 @@ def build_model_from_config(config: Config) -> SimpleNet:
         adapter_dim=model_cfg["adapter_dim"],
         adapter_bias=model_cfg["adapter_bias"],
         discriminator_hidden_dim=model_cfg["discriminator_hidden_dim"],
+        discriminator_norm=model_cfg.get("discriminator_norm", "batchnorm"),
         noise_std=model_cfg["noise_std"],
         mix_noise=model_cfg["mix_noise"],
     )
