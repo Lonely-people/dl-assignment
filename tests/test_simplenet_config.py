@@ -46,6 +46,22 @@ def test_multinoise_changes_only_experiment_name_and_noise_count() -> None:
     assert raw == baseline
 
 
+def test_visa_drafts_fail_closed_and_keep_single_factor() -> None:
+    config_dir = CONFIG_PATH.parent
+    base = yaml.safe_load((config_dir / "simplenet_visa_base.yaml").read_text())
+    variant = yaml.safe_load((config_dir / "simplenet_visa_multinoise.yaml").read_text())
+    for draft in (base, variant):
+        assert draft.pop("dataset") == "visa"
+    for name in ("simplenet_visa_base.yaml", "simplenet_visa_multinoise.yaml"):
+        with pytest.raises(ConfigError, match="顶层"):
+            load_config(str(config_dir / name))
+    assert validate_config(base).model["mix_noise"] == 1
+    assert validate_config(variant).model["mix_noise"] == 3
+    variant["experiment"]["name"] = base["experiment"]["name"]
+    variant["model"]["mix_noise"] = base["model"]["mix_noise"]
+    assert variant == base
+
+
 def test_training_hash_ignores_eval_and_ablation() -> None:
     raw = _raw()
     baseline = validate_config(raw).training_config_sha256

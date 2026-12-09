@@ -906,3 +906,10 @@
 - 命令：`uv run --locked --no-sync python -m scripts.simplenet_train --config configs/simplenet_multinoise.yaml --data-root dataset1 --category bottle --experiment-id simplenet_multinoise_smoke_20261210 --runs-dir runs --device cuda --smoke`。
 - 输出：`bottle` 正常训练图 209 张，batch 16，丢弃 1 张；1 epoch、13 次优化器更新、0 次跳过，loss `1.253536`；训练计时 `2.378550334` 秒，GPU 峰值 allocated `1078119424` bytes / reserved `1449132032` bytes。产物 `runs/simplenet_multinoise_smoke_20261210/bottle/`（约 91 MiB），checkpoint 标记 `SMOKE_ONLY`，不可正式评价。smoke 将 scheduler 的总轮数覆盖为 1，与正式 40 轮不同，不用于判断精度或收敛。
 - 运行提示 cuBLAS 操作非完全确定，建议进程启动前设置 `CUBLAS_WORKSPACE_CONFIG`；本次未设置。未读取真实测试图及 mask。资源估算和独立数据集限制见实验计划；Git 提交见本阶段提交历史。
+## VisA 独立数据集和实验准备（2026-12-10）
+
+- 状态：IN_PROGRESS。选择 VisA 候选并检查许可、脚本适配及资源；独立性待确认，适配实现、真实数据获取、正式锁定/训练/评测均 `NOT_RUN`。
+- 修改文件：`docs/VISA_EXPERIMENT_PLAN.md`、`docs/AI_USAGE.md`、`PROGRESS.md`、`configs/simplenet_visa_base.yaml`、`configs/simplenet_visa_multinoise.yaml`、`tests/test_simplenet_config.py`。两个草案故意带旧解析器不接受的 `dataset: visa` 字段，避免误用 MVTec 驱动。
+- 命令：`uv run --locked --no-sync python -m pytest tests/test_simplenet_config.py -q` → `10 passed in 1.47s`；`git ls-remote https://github.com/amazon-science/spot-diff.git refs/heads/main` → `2a692ab575001cbde74d402d897a7286086c6199`；固定版本官方 1cls CSV 的 SHA-256 为 `a48557e6033318cb90556f706196bc9d247a776a23ea51aecee5a80dd0332995`；HTTP HEAD 返回 tar 长度 1,929,840,640 bytes。未下载或读取真实 VisA 测试图和 mask。
+- 检查结果：数据 CC BY 4.0，官方代码 Apache-2.0；原始图像、mask、数据路径、12 类、锁定/清单和宏平均均需适配。官方预处理脚本会读取测试 mask，锁定前不得直接运行。参见 `docs/VISA_EXPERIMENT_PLAN.md`。
+- 依赖变更：无。阻塞/风险：学生尚需确认是否曾看过 VisA 结果；数据集跨库及预训练重复未核实；当前数据和输出空间不确定。正式实验前完成适配及 fixture 测试、正常图 smoke、空间评估和学生确认。
