@@ -125,6 +125,7 @@ def train_category(
     smoke: bool = False,
     resume_from: str | Path | None = None,
     existing_run: bool = False,
+    dataset_override=None,
 ) -> TrainResult:
     from stfpm.utils import resolve_device
 
@@ -150,7 +151,9 @@ def train_category(
     if trainable == 0 or trainable != adapter_params + disc_params:
         raise TrainingError("可训练参数统计异常")
 
-    dataset = MVTecTrainDataset(data_root, category, config.image_size)
+    if dataset_override is not None and not smoke:
+        raise TrainingError("自定义数据入口只支持 smoke，正式训练尚未适配")
+    dataset = dataset_override if dataset_override is not None else MVTecTrainDataset(data_root, category, config.image_size)
     generator = make_generator(config.seed)
     loader = _build_loader(dataset, config, generator)
 

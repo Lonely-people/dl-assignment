@@ -913,3 +913,11 @@
 - 命令：`uv run --locked --no-sync python -m pytest tests/test_simplenet_config.py -q` → `10 passed in 1.47s`；`git ls-remote https://github.com/amazon-science/spot-diff.git refs/heads/main` → `2a692ab575001cbde74d402d897a7286086c6199`；固定版本官方 1cls CSV 的 SHA-256 为 `a48557e6033318cb90556f706196bc9d247a776a23ea51aecee5a80dd0332995`；HTTP HEAD 返回 tar 长度 1,929,840,640 bytes。未下载或读取真实 VisA 测试图和 mask。
 - 检查结果：数据 CC BY 4.0，官方代码 Apache-2.0；原始图像、mask、数据路径、12 类、锁定/清单和宏平均均需适配。官方预处理脚本会读取测试 mask，锁定前不得直接运行。参见 `docs/VISA_EXPERIMENT_PLAN.md`。
 - 依赖变更：无。阻塞/风险：学生尚需确认是否曾看过 VisA 结果；数据集跨库及预训练重复未核实；当前数据和输出空间不确定。正式实验前完成适配及 fixture 测试、正常图 smoke、空间评估和学生确认。
+## VisA 数据读取和 candle 正常图 smoke（2026-12-10）
+
+- 状态：IN_PROGRESS；训练数据读取、人工 fixture 评价读取及 smoke 已完成，正式实验流水线和双组锁定、清单及 12 类汇总仍未适配；正式训练/评价 `NOT_RUN`。
+- 学生确认此前未看 VisA 测试结果、未用它调参；跨数据集样本及预训练数据重叠仍未核验。
+- 官方数据包以 `curl -fL --retry 2 .../VisA_20220922.tar` 下载至被 Git 忽略的 `datasets/visa/`，本机 SHA-256 `2eb8690c803ab37de0324772964100169ec8ba1fa3f7e94291c9ca673f40f362`；官方 1cls CSV 哈希为 `a48557e6033318cb90556f706196bc9d247a776a23ea51aecee5a80dd0332995`。本机计算的数据包哈希不是官方已发布校验值。
+- 命令 `uv run --locked --no-sync python -m scripts.visa_prepare_train --data-root datasets/visa --category candle`：只提取 candle 官方正常训练图 900 张；未提取测试图或 mask。人工 fixture 验证训练读取不依赖测试文件、越界链接拒绝、人工多类 mask 二值化及训练/测试路径重复拒绝。
+- 命令 `CUBLAS_WORKSPACE_CONFIG=:4096:8 uv run --locked --no-sync python -m scripts.visa_smoke --data-root datasets/visa --category candle --run-dir runs/visa_multinoise_smoke_candle_20261210 --device cuda`：1 epoch，56 次更新、0 次跳过，丢弃 4 张，loss `0.979066`，训练计时 7.482585 秒，allocated `1128188928` bytes / reserved `1449132032` bytes，未见之前的 cuBLAS 警告；checkpoint 为 `SMOKE_ONLY`，不可正式评价。仅用于正常训练图短测，不能证明精度或确定性。
+- 全项目测试：`uv run --locked --no-sync python -m pytest tests/ -q` → `224 passed in 23.84s`。资源外推见 `docs/VISA_EXPERIMENT_PLAN.md`；依赖变更：无。正式脚本仍固定 MVTec，VisA 草案仍故意被解析器拒绝，不能绕过；必须完成双组门禁和评测管线并测试后再提交正式计划。

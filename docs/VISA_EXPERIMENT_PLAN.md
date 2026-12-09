@@ -6,7 +6,7 @@
 - 数据许可 CC BY 4.0：https://creativecommons.org/licenses/by/4.0/ 。使用、再分发或改写时保留适当署名、许可链接并说明修改。报告引用 Zou 等人，*SPot-the-Difference Self-Supervised Pre-training for Anomaly Detection and Segmentation*, ECCV 2022；代码仓库使用 Apache-2.0，数据许可与代码许可分别处理。当前未复制官方代码或下载数据。
 - 官方准备脚本：https://github.com/amazon-science/spot-diff/blob/2a692ab575001cbde74d402d897a7286086c6199/utils/prepare_data.py ；官方 1-class 划分位于同一版本 `split_csv/1cls.csv`，SHA-256 `a48557e6033318cb90556f706196bc9d247a776a23ea51aecee5a80dd0332995`。固定该版本并在运行时核验，不把这个散列当作数据归档散列。
 - 官方 2022-09-22 tar URL：https://amazon-visual-anomaly.s3.us-west-2.amazonaws.com/VisA_20220922.tar 。2026-12-10 HTTP HEAD 显示 1,929,840,640 bytes，ETag `05c830591a1172938cb714895c9e0cfb-113`（multipart ETag 不保证是文件 MD5）；下载后需记录 SHA-256，不能把它当作官方提供的可信校验值。
-- VisA 是另一来源的数据集，但未核验与本地 MVTec 的样本重复或预训练数据重叠，亦待学生确认是否曾查看 VisA 结果或用它调参；在确认前不得称为严格独立的最终确认集。重叠检查不能把 VisA 测试标签、mask、图像内容用于方法选择；如需跨数据集去重，需先设计不暴露测试内容的独立审计并记录局限。
+- 学生已确认此前没有查看 VisA 测试结果，也没有用它调参。VisA 是另一来源的数据集，但未核验与本地 MVTec 的样本重复或预训练数据重叠，不能声称已证明无重叠。重叠检查不能把 VisA 测试标签、mask、图像内容用于方法选择；如需跨数据集去重，需先设计不暴露测试内容的独立审计并记录局限。
 
 ## 配置与评价草案
 
@@ -27,4 +27,6 @@
 
 本机 `/home` 可用约 14 GiB、`/` 约 9.4 GiB；`/media/nyans/OS` 为只读，不可作为默认输出目录。tar 约 1.80 GiB（非训练时间），另需解包、两个模型产物、原尺寸地图、指标临时文件和安全余量。未测 VisA 图像尺寸、解包占用或排序峰值，不能确认现有空间足够。禁止清理现有数据或修改只读分区来腾空间。
 
-数据下载、VisA 适配、VisA smoke、实验锁定、正式训练和正式评测：`NOT_RUN`。需要先完成适配与测试、核实数据集独立性、确认存储和计划；正式长任务须提供实际命令、配置及实测资源依据供学生确认。
+数据包已下载；本机计算 SHA-256 `2eb8690c803ab37de0324772964100169ec8ba1fa3f7e94291c9ca673f40f362`（不是官方校验值）。已仅提取 candle 的 900 张正常训练图并完成 1 epoch smoke；训练与 fixture 评测读取器已实现，但**正式实验流水线、双组 checkpoint 门禁、12 类汇总及测试数据准备尚未适配**，配置草案仍故意拒绝运行。实验锁定、正式训练和正式评测：`NOT_RUN`。
+
+官方 CSV 仅训练行统计：12 类每轮合计 537 steps（batch 16、drop_last），40 epochs 每方法 21,480 steps。candle smoke 56 steps 计时 7.4826 秒，线性估算单方法约 2,870 秒（48 分钟）、两方法约 96 分钟，不含模型创建、加载、写盘及评价；不同类别 IO 与单轮时间不保证相同。峰值显存 allocated 1,128,188,928 bytes、reserved 1,449,132,032 bytes；本机 `/home` 现在约余 12 GiB，正式原尺寸地图及 AUROC RAM 尚未测算。
