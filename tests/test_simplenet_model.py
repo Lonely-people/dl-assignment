@@ -19,6 +19,18 @@ from simplenet.model import (
 INPUT_HW = (320, 320)
 
 
+def test_multinoise_samples_three_per_patch_scales(monkeypatch: pytest.MonkeyPatch) -> None:
+    backbone = BackboneExtractor.random_for_test("resnet18")
+    model = build_simplenet(backbone_name="resnet18", layers=("layer2", "layer3"),
+                            discriminator_hidden_dim=64, backbone=backbone,
+                            noise_std=0.015, mix_noise=3)
+    monkeypatch.setattr(torch, "randint", lambda low, high, size, **kwargs: torch.tensor([0, 1, 2]))
+    monkeypatch.setattr(torch, "randn_like", torch.ones_like)
+    noise = model._sample_noise(torch.zeros(3, 4))
+    expected = torch.tensor([0.015, 0.0165, 0.01815]).unsqueeze(1).expand(3, 4)
+    torch.testing.assert_close(noise, expected)
+
+
 def test_wide_resnet50_2_trunk_and_aggregator_shapes() -> None:
     trunk = ResNetTrunk("wide_resnet50_2").eval()
     for forbidden in ("layer4", "avgpool", "fc"):

@@ -13,6 +13,7 @@ CONFIG_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet.yaml"
 CONFIG_384_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_384.yaml"
 CONFIG_LN_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_layernorm.yaml"
 CONFIG_LN_384_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_layernorm_384.yaml"
+CONFIG_MULTINOISE_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_multinoise.yaml"
 
 
 def _raw() -> dict:
@@ -31,6 +32,18 @@ def test_shipped_config_is_valid_and_hashes_are_stable() -> None:
     assert config.layers == ("layer2", "layer3")
     assert config.model["backbone"] == "wide_resnet50_2"
     assert config.model["noise_std"] == pytest.approx(0.015)
+
+
+def test_multinoise_changes_only_experiment_name_and_noise_count() -> None:
+    raw = yaml.safe_load(CONFIG_MULTINOISE_PATH.read_text(encoding="utf-8"))
+    baseline = _raw()
+    assert raw["experiment"]["name"] == "simplenet_multinoise"
+    assert raw["model"]["mix_noise"] == 3
+    variant = validate_config(raw)
+    assert variant.training_config_sha256 != validate_config(baseline).training_config_sha256
+    raw["experiment"]["name"] = baseline["experiment"]["name"]
+    raw["model"]["mix_noise"] = baseline["model"]["mix_noise"]
+    assert raw == baseline
 
 
 def test_training_hash_ignores_eval_and_ablation() -> None:

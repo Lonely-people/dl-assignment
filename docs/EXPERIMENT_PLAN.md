@@ -1,5 +1,15 @@
 # 实验计划与锁定记录
 
+## 多尺度噪声候选实验（2026-12-10，待确认）
+
+- 配置：`configs/simplenet_multinoise.yaml`，以 `simplenet_base` 配置为基准，除实验名外只把 `model.mix_noise` 从 1 改为 3；`noise_std=0.015`，每个 patch 随机采用标准差 0.015、0.0165 或 0.01815。继承基线的 Gaussian 消融声明，但独立数据正式计划是否开展该消融尚未确认。
+- 训练仅使用对应类别正常训练图；40 epochs、batch 16、seed 42、最后一轮 checkpoint，预处理与评分同基线。单因素比较须在同一个此前未查看结果、许可明确且与 MVTec AD 无重复的独立数据集上分别训练基线和变体，并在查看其测试集前锁定两者及评价规则。现有 MVTec 测试集已用于评价，不能作为独立确认集；本方案未授权在其上追加正式评价。
+- 自动测试及 MVTec bottle 的正常图 1 epoch smoke 已完成，详见 `PROGRESS.md`；独立数据集、类别、许可和格式尚未确定，现有脚本假定 MVTec 目录及固定 15 类，不能假定开箱即用。正式训练、冻结、评价与结果均 `NOT_RUN`。
+- 资源粗估（仅作规划）：bottle 13 steps、2.3786 秒的单 epoch 计时约 0.183 秒/step；若某数据集恰好有与现有 MVTec 正常训练集相同的逐类数量，40 epochs、batch=16、drop_last 下每方法 8,840 steps，线性外推约 1,617 秒（27 分钟），两方法约 54 分钟。单轮存在启动、缓存、计时及 1 epoch 调度器差异，不能作为预计完成时间；不含逐类启动、checkpoint 写入、评价和异常中断等。独立数据集未定，真实步数、CPU 精确 AUROC 内存和磁盘大小未知。旧基线实测训练 2,335.85 秒，整套旧基线含地图约 11 GiB；不能直接视为新实验资源消耗。
+- 本机 smoke 峰值 CUDA allocated 1,078,119,424 bytes、reserved 1,449,132,032 bytes；正式配置及完整训练显存未实测。数据分区剩余约 14 GiB；若按历史 11 GiB/套粗略规划，两套产物可能需要约 22 GiB，正式运行前必须按实际数据、地图尺寸和保留策略重新测算并安排空间。
+- smoke 收到 cuBLAS 非确定性警告：正式命令需在启动 Python 前设置并记录 `CUBLAS_WORKSPACE_CONFIG`（如 `:4096:8`），并用轻量测试确认；本次 smoke 的可复现性不能声称完全确定。
+
+
 ## SimpleNet 正式实验与锁定记录（`feat/simplenet` 分支，状态：COMPLETED）
 
 - **实验 ID**：`simplenet_base`（配置文件 `configs/simplenet.yaml`，存储目录 `/media/nyans/OS/dl-assignment-runs/simplenet_base`，共占 **11 GiB**，保留原始 float32 `.npy` 异常图 `raw_maps_retained: true`）。

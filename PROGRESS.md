@@ -898,3 +898,11 @@
 - 执行命令：`uv run --locked --no-sync python -m pytest tests/test_simplenet_trainer_and_eval.py tests/test_evaluation.py -q`（13 passed in 7.01s）；`uv run --locked --no-sync python -m pytest tests/ -q`（216 passed in 23.25s）。人工 fixture 对照确认原图尺寸 float32 地图逐位相同、图像分数和 mask 一致。
 - 配置及依赖变更：无。真实测试集推理、正式训练和实际峰值内存基准：NOT_RUN；未声称准确率或运行时间提升。源码变更会影响既有实验的源码锁定校验，不得绕过锁定重跑正式评价。
 - Git 提交：见本阶段提交历史。下一项：如需模型精度优化，先明确遵守已有测试集防泄漏约束的独立评估方案。
+## 多尺度噪声配置与正常图 smoke（2026-12-10）
+
+- 状态：DONE（配置、自动化测试、正常训练图 smoke）；正式训练和评测 `NOT_RUN`。
+- 修改文件：`configs/simplenet_multinoise.yaml`、`tests/test_simplenet_config.py`、`tests/test_simplenet_model.py`、`docs/EXPERIMENT_PLAN.md`、`docs/AI_USAGE.md`、`PROGRESS.md`。依赖变更：无。
+- 命令：`uv run --locked --no-sync python -m pytest tests/ -q`；输出 `218 passed in 22.34s`。新测试验证相对基线只改实验名和 `mix_noise`，并验证逐 patch 的三个尺度。
+- 命令：`uv run --locked --no-sync python -m scripts.simplenet_train --config configs/simplenet_multinoise.yaml --data-root dataset1 --category bottle --experiment-id simplenet_multinoise_smoke_20261210 --runs-dir runs --device cuda --smoke`。
+- 输出：`bottle` 正常训练图 209 张，batch 16，丢弃 1 张；1 epoch、13 次优化器更新、0 次跳过，loss `1.253536`；训练计时 `2.378550334` 秒，GPU 峰值 allocated `1078119424` bytes / reserved `1449132032` bytes。产物 `runs/simplenet_multinoise_smoke_20261210/bottle/`（约 91 MiB），checkpoint 标记 `SMOKE_ONLY`，不可正式评价。smoke 将 scheduler 的总轮数覆盖为 1，与正式 40 轮不同，不用于判断精度或收敛。
+- 运行提示 cuBLAS 操作非完全确定，建议进程启动前设置 `CUBLAS_WORKSPACE_CONFIG`；本次未设置。未读取真实测试图及 mask。资源估算和独立数据集限制见实验计划；Git 提交见本阶段提交历史。
