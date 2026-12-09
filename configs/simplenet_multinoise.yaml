@@ -47,7 +47,7 @@ eval:
   align_corners: false
   gaussian_sigma: 0.0
   image_score: max_after_restore
-  save_raw_maps: true
+  save_raw_maps: false  # 存储决策：与 VisA 两组共用剩余磁盘，不长期保留原尺寸 .npy；指标仍按全像素计算
 
 # 零训练成本推理消融：复用基线 checkpoint，评估原论文后处理平滑（sigma=4.0）
 # 相对纯连续双线性插值（sigma=0.0）对 Image / Pixel AUROC 的影响。

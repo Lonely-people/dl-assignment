@@ -34,15 +34,19 @@ def test_shipped_config_is_valid_and_hashes_are_stable() -> None:
     assert config.model["noise_std"] == pytest.approx(0.015)
 
 
-def test_multinoise_changes_only_experiment_name_and_noise_count() -> None:
+def test_multinoise_changes_only_experiment_name_noise_count_and_map_storage() -> None:
     raw = yaml.safe_load(CONFIG_MULTINOISE_PATH.read_text(encoding="utf-8"))
     baseline = _raw()
     assert raw["experiment"]["name"] == "simplenet_multinoise"
     assert raw["model"]["mix_noise"] == 3
+    # 除实验名、噪声数量和“不保留原始异常图”的存储决策外，其余字段与基线一致。
+    assert baseline["eval"]["save_raw_maps"] is True
+    assert raw["eval"]["save_raw_maps"] is False
     variant = validate_config(raw)
     assert variant.training_config_sha256 != validate_config(baseline).training_config_sha256
     raw["experiment"]["name"] = baseline["experiment"]["name"]
     raw["model"]["mix_noise"] = baseline["model"]["mix_noise"]
+    raw["eval"]["save_raw_maps"] = baseline["eval"]["save_raw_maps"]
     assert raw == baseline
 
 

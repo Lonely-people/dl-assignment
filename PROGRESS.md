@@ -946,3 +946,11 @@
 - 估算：每方法 checkpoint 约 3.8 GiB、两方法约 7.6 GiB；`/home` 余约 12 GiB，另需少量 train.csv/train_summary 与指标临时文件。正式产物写入仓库内 `runs/`（`/media/nyans/OS` 为只读，不可用）。
 - `scripts/visa_prepare_train.py` 重复运行改为幂等：已存在且大小与归档一致的成员视为完成，不覆盖。
 - 命令：`uv run --locked --no-sync python -m pytest tests/ -q` → `234 passed`。
+
+### MVTec `simplenet_multinoise` 15 类实验预登记（学生确认，2026-12-10）
+
+- 学生确认范围：VisA 两组（12 类）+ MVTec `simplenet_multinoise` 15 类评测，并保留 `gaussian_smoothing` 推理消融（复用本实验 checkpoint，`bottle/carpet/screw`，`sigma=4.0`）。
+- **独立性声明**：MVTec 测试集已用于 `simplenet_base` 等既有实验评价，因此本实验**不是独立确认集**，仅在同一数据上的补充对照；不得据此挑选新超参数或替换已锁定的 `simplenet_base` 结果。
+- 训练配置：相对 `simplenet.yaml` 仅改实验名、`model.mix_noise: 1→3`，并因磁盘决策将 `eval.save_raw_maps` 由 `true` 改为 `false`（指标仍由子进程课程函数按全像素计算）。`training_config_sha256` 不受 eval 影响，因此与基线仅因 `mix_noise` 不同。
+- 规模：15 类 3,629 张、221 steps/epoch、40 epochs 共 8,840 步；checkpoint 约 46 MB，`save_every=10` 下每类 5 个约 230 MB，15 类约 3.5 GiB。
+- 顺序：VisA 两组训练结束后执行 MVTec `plan`→`lock --confirm-plan`→`train`→`seal-checkpoints`→`evaluate`→`ablation`→`simplenet_summarize`，避免 GPU 争用。
