@@ -11,6 +11,9 @@ from simplenet.config import ConfigError, apply_overrides, load_config, validate
 
 CONFIG_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet.yaml"
 CONFIG_384_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_384.yaml"
+CONFIG_HARD_MINING_PATH = (
+    Path(__file__).resolve().parents[1] / "configs" / "simplenet_hard_mining.yaml"
+)
 CONFIG_LN_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_layernorm.yaml"
 CONFIG_LN_384_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_layernorm_384.yaml"
 
@@ -139,3 +142,59 @@ def test_layernorm_configs_are_valid_and_distinct() -> None:
     assert ln_384_cfg.image_size == (384, 384)
     assert ln_384_cfg.training_config_sha256 == res384_cfg.training_config_sha256
     assert ln_cfg.training_config_sha256 != ln_384_cfg.training_config_sha256
+
+
+def test_hard_mining_config_only_changes_training_hash() -> None:
+    base_cfg = load_config(str(CONFIG_PATH))
+    hm_cfg = load_config(str(CONFIG_HARD_MINING_PATH))
+    assert hm_cfg.name == "simplenet_hard_mining"
+    assert hm_cfg.train["hard_mining_ratio"] == pytest.approx(0.1)
+    assert hm_cfg.train["hard_mining_weight"] == pytest.approx(0.3)
+    assert hm_cfg.training_config_sha256 != base_cfg.training_config_sha256
+    assert "hard_mining_ratio" not in base_cfg.train
+
+    # 困难样本挖掘只影响训练：eval 与消融段的哈希不受其影响
+    raw = _raw()
+    raw["train"]["hard_mining_ratio"] = 0.1
+    raw["train"]["hard_mining_weight"] = 0.3
+    enabled = validate_config(raw)
+    assert enabled.training_config_sha256 != base_cfg.training_config_sha256
+    assert enabled.ablation_config_sha256("gaussian_smoothing") == (
+        base_cfg.ablation_config_sha256("gaussian_smoothing")
+    )
+
+
+def test_hard_mining_fields_are_validated() -> None:
+    raw = _raw()
+    raw["train"]["hard_mining_ratio"] = 0.1
+    with pytest.raises(ConfigError, match="同时为正"):
+        validate_config(raw)
+
+    raw = _raw()
+    raw["train"]["hard_mining_weight"] = 0.3
+    with pytest.raises(ConfigError, match="同时为正"):
+        validate_config(raw)
+
+    raw = _raw()
+    raw["train"]["hard_mining_ratio"] = 1.5
+    raw["train"]["hard_mining_weight"] = 0.3
+    with pytest.raises(ConfigError, match="hard_mining_ratio"):
+        validate_config(raw)
+
+    raw = _raw()
+    raw["train"]["hard_mining_ratio"] = 0.1
+    raw["train"]["hard_mining_weight"] = 1.5
+    with pytest.raises(ConfigError, match="hard_mining_weight"):
+        validate_config(raw)
+
+    # 显式 0.0 与缺省等价：沿用原始损失，不写入训练哈希
+    raw = _raw()
+    raw["train"]["hard_mining_ratio"] = 0.0
+    raw["train"]["hard_mining_weight"] = 0.0
+    explicit = validate_config(raw)
+    assert explicit.training_config_sha256 == base_hash()
+    assert "hard_mining_weight" not in explicit.train
+
+
+def base_hash() -> str:
+    return validate_config(_raw()).training_config_sha256

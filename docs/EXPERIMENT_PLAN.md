@@ -1,5 +1,21 @@
 # 实验计划与锁定记录
 
+## SimpleNet 困难样本损失融合实验（`feat/simplenet-hard-mining` 分支，状态：PLANNED / NOT_RUN）
+
+- **实验 ID**：`simplenet_hard_mining`（配置文件 `configs/simplenet_hard_mining.yaml`）。本分支从 `feat/simplenet` 的 `d810053` 创建，其余字段与已锁定的 `simplenet_base`（`configs/simplenet.yaml`）完全一致，只改动损失函数与对应训练配置，便于逐类对照。
+- **研究问题**：在线困难正常样本挖掘（Top-K）能否压低正常图像的高异常分数峰值，同时不损害真实异常的召回？
+- **损失定义**（$N$ 为当前 batch 的正常特征数，$w$ = `hard_mining_weight`，$r$ = `hard_mining_ratio`）：
+  - 逐特征截断损失：$l_i^n=\max(0, th^+ - D(z_i))$，$l_i^a=\max(0, D(\tilde z_i) - th^-)$；
+  - $K=\max(1,\lceil rN\rceil)$，$\mathcal H=\mathrm{TopK}(\{l_i^n\}, K)$；
+  - $\mathcal L=(1-w)\,\mathrm{mean}(l^n)+w\,\mathrm{mean}_{i\in\mathcal H}(l_i^n)+\mathrm{mean}(l^a)$。
+  - $w=0$ 时与原始 SimpleNet 截断 L1 损失逐位相同（单元测试固定随机张量回归验证）；配置中 `hard_mining_ratio` 与 `hard_mining_weight` 必须同时为正或同时省略/为 0。
+- **初始配置**：$r=0.1$、$w=0.3$、margin 沿用 $th^+=0.5, th^-=-0.5$。相对原始 SimpleNet 每个正常特征 $1/N$ 的权重，被选中困难样本获得 $(1-w)+w/r = 3.7$ 倍，其余样本为 $1-w=0.7$ 倍（忽略 $K=\lceil rN\rceil$ 的取整；batch 16、40×40 特征时 $N=25600$、$K=2560$）。该设置尚未经过正式训练与测试验证，不是已确认的结论。
+- **保持不变的组件**：冻结 `wide_resnet50_2` 骨干、局部邻域聚合、`FeatureAdapter`、`Discriminator`、伪异常噪声生成、推理评分与后处理。`model`、`data`、`eval` 段与基线一致，只影响 `train` 段的训练配置哈希。
+- **防泄漏要求**：$r$、$w$ 及其它超参必须在任何真实测试推理前锁定；锁定后不得依据测试 AUROC 或热图调整。正式执行需先完成 `plan` → 学生确认 → `lock --confirm-plan` → `train` → `seal-checkpoints` → `evaluate` → `ablation` → `simplenet_summarize`。
+- **目前实际状态**：仅完成代码修改、配置与 CPU 单元测试（损失数学、Top-K 选择、配置校验、1 epoch fixture 训练日志）；**尚未运行任何正式训练或真实测试集推理**，本实验没有可报告的结果数字。预期收益与风险（如判别边界变化可能降低微小异常召回）均属待验证假设。
+
+---
+
 ## SimpleNet 正式实验与锁定记录（`feat/simplenet` 分支，状态：COMPLETED）
 
 - **实验 ID**：`simplenet_base`（配置文件 `configs/simplenet.yaml`，存储目录 `/media/nyans/OS/dl-assignment-runs/simplenet_base`，共占 **11 GiB**，保留原始 float32 `.npy` 异常图 `raw_maps_retained: true`）。

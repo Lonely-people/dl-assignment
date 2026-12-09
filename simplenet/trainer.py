@@ -4,7 +4,10 @@
 - 仅使用 ``MVTecTrainDataset``（只读 ``train/good``），不做测试集评估；
 - 预训练骨干永久冻结且保持 ``eval()``，优化器仅包含 Adapter 与 Discriminator 参数；
 - 截断 L1 损失在 FP32 下计算，检查有限性并在异常时立即中止；
-- 记录逐轮 ``total_loss``、``true_loss``、``fake_loss``、学习率与耗时到 ``train.csv``。
+- 可选在线困难正常样本挖掘（``train.hard_mining_ratio/weight``），Top-K 按逐特征
+  截断损失选取，未启用时与原始损失逐项一致；
+- 记录逐轮 ``total_loss``、``true_loss``、``hard_loss``、``fake_loss``、学习率与耗时到
+  ``train.csv``。
 """
 
 from __future__ import annotations
@@ -165,6 +168,8 @@ def train_category(
     dropped = n_train % batch_size if drop_last else 0
     th_plus = float(config.train["th_plus"])
     th_minus = float(config.train["th_minus"])
+    hard_ratio = float(config.train.get("hard_mining_ratio", 0.0))
+    hard_weight = float(config.train.get("hard_mining_weight", 0.0))
 
     start_epoch = 0
     resume_payload: dict[str, Any] | None = None
@@ -239,6 +244,7 @@ def train_category(
         "epoch",
         "total_loss",
         "true_loss",
+        "hard_loss",
         "fake_loss",
         "adapter_lr",
         "discriminator_lr",
@@ -258,6 +264,7 @@ def train_category(
         timer.start("epoch")
         epoch_loss_sum = 0.0
         epoch_true_sum = 0.0
+        epoch_hard_sum = 0.0
         epoch_fake_sum = 0.0
         epoch_samples = 0
         epoch_steps = 0
@@ -270,7 +277,12 @@ def train_category(
             with torch.autocast(device_type=torch_device.type, enabled=use_amp):
                 true_logits, fake_logits = model.forward_train(images)
             loss, parts = simplenet_loss(
-                true_logits, fake_logits, th_plus=th_plus, th_minus=th_minus
+                true_logits,
+                fake_logits,
+                th_plus=th_plus,
+                th_minus=th_minus,
+                hard_mining_ratio=hard_ratio,
+                hard_mining_weight=hard_weight,
             )
             if not torch.isfinite(loss):
                 raise TrainingError(f"epoch {epoch} 出现非有限损失 {loss.item()!r}，停止训练")
@@ -295,6 +307,7 @@ def train_category(
             batch_samples = images.shape[0]
             epoch_loss_sum += float(loss.detach()) * batch_samples
             epoch_true_sum += float(parts["true_loss"].detach()) * batch_samples
+            epoch_hard_sum += float(parts["hard_loss"].detach()) * batch_samples
             epoch_fake_sum += float(parts["fake_loss"].detach()) * batch_samples
             epoch_samples += batch_samples
             epoch_steps += 1
@@ -307,6 +320,7 @@ def train_category(
 
         epoch_loss = epoch_loss_sum / epoch_samples
         epoch_true = epoch_true_sum / epoch_samples
+        epoch_hard = epoch_hard_sum / epoch_samples
         epoch_fake = epoch_fake_sum / epoch_samples
         scheduler.step()
         adapter_lr = float(optimizer.param_groups[0]["lr"])
@@ -318,6 +332,7 @@ def train_category(
             "epoch": epoch,
             "total_loss": epoch_loss,
             "true_loss": epoch_true,
+            "hard_loss": epoch_hard,
             "fake_loss": epoch_fake,
             "adapter_lr": adapter_lr,
             "discriminator_lr": disc_lr,
@@ -332,9 +347,15 @@ def train_category(
                 writer.writeheader()
                 write_header = False
             writer.writerow(row)
+        if hard_weight > 0:
+            loss_detail = (
+                f"true={epoch_true:.4f}, hard={epoch_hard:.4f}, fake={epoch_fake:.4f}"
+            )
+        else:
+            loss_detail = f"true={epoch_true:.4f}, fake={epoch_fake:.4f}"
         print(
             f"[{category}] epoch {epoch + 1}/{total_epochs} loss={epoch_loss:.6f} "
-            f"(true={epoch_true:.4f}, fake={epoch_fake:.4f}) lr={adapter_lr:.2e} "
+            f"({loss_detail}) lr={adapter_lr:.2e} "
             f"updates={epoch_updates} {seconds:.1f}s",
             flush=True,
         )
@@ -378,7 +399,11 @@ def train_category(
             _save_checkpoint(checkpoint_dir / f"epoch_{epochs_completed:03d}.pt", payload)
 
     final_losses = (
-        {"true_loss": history[-1]["true_loss"], "fake_loss": history[-1]["fake_loss"]}
+        {
+            "true_loss": history[-1]["true_loss"],
+            "hard_loss": history[-1]["hard_loss"],
+            "fake_loss": history[-1]["fake_loss"],
+        }
         if history
         else {}
     )
@@ -402,6 +427,8 @@ def train_category(
         "backbone": model.backbone.backbone_name,
         "backbone_source": model.backbone.source,
         "noise_std": config.model["noise_std"],
+        "hard_mining_ratio": hard_ratio,
+        "hard_mining_weight": hard_weight,
         "training_config_sha256": config.training_config_sha256,
         "smoke_only": smoke,
         "elapsed_seconds": timer.totals.get("epoch", 0.0),

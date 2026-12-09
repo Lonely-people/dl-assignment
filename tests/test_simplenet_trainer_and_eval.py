@@ -161,3 +161,44 @@ def test_evaluate_category_end_to_end_and_rejects_random_backbone(tmp_path: Path
     assert len(saved_npy) == 2
     assert np.load(saved_npy[0]).shape == (24, 40) or np.load(saved_npy[1]).shape == (24, 40)
     assert np.load(saved_npy[0]).dtype == np.float32
+
+
+def test_hard_mining_training_logs_hard_loss_and_changes_hash(tmp_path: Path) -> None:
+    import csv
+    import json
+
+    root = _build_data_root(tmp_path, n_train=5)
+    raw = yaml.safe_load(
+        (Path(__file__).parents[1] / "configs" / "simplenet_hard_mining.yaml").read_text()
+    )
+    raw["data"]["image_size"] = [32, 32]
+    raw["model"].update(
+        {"backbone": "resnet18", "adapter_dim": None, "discriminator_hidden_dim": 64}
+    )
+    raw["train"].update({"epochs": 1, "batch_size": 2, "num_workers": 0, "amp": False})
+    raw["eval"]["batch_size"] = 2
+    raw["experiment"]["name"] = "simplenet_hm_test"
+    path = tmp_path / "cfg_hard_mining.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    config = load_config(str(path))
+    assert config.train["hard_mining_weight"] == pytest.approx(0.3)
+
+    run_dir = tmp_path / "runs" / "simplenet_hm_test" / CATEGORY
+    result = train_category(config, root, CATEGORY, run_dir, device="cpu")
+    assert result.epochs_completed == 1
+    assert "hard_loss" in result.final_losses
+
+    rows = list(csv.DictReader((run_dir / "train.csv").open(encoding="utf-8")))
+    assert len(rows) == 1
+    assert "hard_loss" in rows[0]
+    total = float(rows[0]["total_loss"])
+    parts = sum(float(rows[0][key]) for key in ("true_loss", "hard_loss", "fake_loss"))
+    assert total == pytest.approx(parts, rel=1e-5)
+
+    summary = json.loads((run_dir / "train_summary.json").read_text())
+    assert summary["hard_mining_ratio"] == pytest.approx(0.1)
+    assert summary["hard_mining_weight"] == pytest.approx(0.3)
+    assert "hard_loss" in summary["final_losses"]
+
+    ckpt = torch.load(run_dir / "checkpoints" / "last.pt", weights_only=False)
+    assert ckpt["training_config_sha256"] == config.training_config_sha256

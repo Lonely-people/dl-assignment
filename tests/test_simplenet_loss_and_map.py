@@ -18,6 +18,7 @@ def test_simplenet_loss_hinge_math() -> None:
     total, parts = simplenet_loss(t, f, th_plus=0.5, th_minus=-0.5)
     assert total.item() == pytest.approx(0.0)
     assert parts["true_loss"].item() == pytest.approx(0.0)
+    assert parts["hard_loss"].item() == pytest.approx(0.0)
     assert parts["fake_loss"].item() == pytest.approx(0.0)
 
     # 手算验证：true=[0.2, 0.7] -> relu([0.3, -0.2]) -> mean=0.15
@@ -26,8 +27,65 @@ def test_simplenet_loss_hinge_math() -> None:
     f2 = torch.tensor([[0.1], [-0.8]])
     total2, parts2 = simplenet_loss(t2, f2, th_plus=0.5, th_minus=-0.5)
     assert parts2["true_loss"].item() == pytest.approx(0.15)
+    assert parts2["hard_loss"].item() == pytest.approx(0.0)
     assert parts2["fake_loss"].item() == pytest.approx(0.30)
-    assert torch.equal(total2, parts2["true_loss"] + parts2["fake_loss"])
+    assert torch.equal(
+        total2, parts2["true_loss"] + parts2["hard_loss"] + parts2["fake_loss"]
+    )
+
+
+def test_hard_mining_topk_math_and_normalization() -> None:
+    # true logits 对应逐特征损失 relu(0.5 - logit) = [0.4, 0.0, 0.3, 0.0, 0.2]
+    t = torch.tensor([0.1, 0.8, 0.2, 0.9, 0.3]).reshape(5, 1)
+    f = torch.tensor([[-0.5]] * 5)
+    total, parts = simplenet_loss(
+        t, f, th_plus=0.5, th_minus=-0.5, hard_mining_ratio=0.4, hard_mining_weight=0.3
+    )
+    # N=5, K=ceil(0.4*5)=2 -> Top-2 = [0.4, 0.3], hard_mean = 0.35
+    # true_mean = (0.4+0+0.3+0+0.2)/5 = 0.18
+    assert parts["true_loss"].item() == pytest.approx(0.7 * 0.18)
+    assert parts["hard_loss"].item() == pytest.approx(0.3 * 0.35)
+    assert parts["fake_loss"].item() == pytest.approx(0.0)
+    assert torch.equal(
+        total, parts["true_loss"] + parts["hard_loss"] + parts["fake_loss"]
+    )
+
+    # K 至少为 1：ratio 很小且仅一个样本违反 margin 时只选该样本
+    tiny = torch.tensor([[0.0], [0.6], [0.7]])
+    _, tiny_parts = simplenet_loss(
+        tiny, torch.tensor([[-0.5]] * 3), hard_mining_ratio=0.01, hard_mining_weight=0.5
+    )
+    assert tiny_parts["hard_loss"].item() == pytest.approx(0.5 * 0.5)
+
+    # Top-K 的梯度只回传被选中的困难样本；这里用反向检查确认选择生效
+    logits = torch.tensor([[0.0], [0.1], [0.4], [0.45]], requires_grad=True)
+    loss, _ = simplenet_loss(
+        logits, torch.tensor([[-0.5]] * 4), hard_mining_ratio=0.25, hard_mining_weight=1.0
+    )
+    loss.backward()
+    grad = logits.grad.reshape(-1)
+    # 逐特征损失 relu(0.5 - logit) 最大的是 logit=0.0（索引 0），K=1 只对它回传梯度
+    assert grad.tolist() == pytest.approx([-1.0, 0.0, 0.0, 0.0])
+
+
+def test_hard_mining_disabled_matches_original_loss() -> None:
+    gen = torch.Generator().manual_seed(19)
+    t = torch.randn(32, 1, generator=gen)
+    f = torch.randn(32, 1, generator=gen)
+    base_total, base_parts = simplenet_loss(t, f)
+    off_total, off_parts = simplenet_loss(
+        t, f, hard_mining_ratio=0.0, hard_mining_weight=0.0
+    )
+    assert torch.equal(base_total, off_total)
+    assert torch.equal(base_parts["true_loss"], off_parts["true_loss"])
+    assert off_parts["hard_loss"].item() == 0.0
+
+    with pytest.raises(ValueError, match="hard_mining_ratio"):
+        simplenet_loss(t, f, hard_mining_ratio=0.1, hard_mining_weight=0.0)
+    with pytest.raises(ValueError, match="hard_mining_ratio"):
+        simplenet_loss(t, f, hard_mining_ratio=0.0, hard_mining_weight=0.3)
+    with pytest.raises(ValueError, match="hard_mining_weight"):
+        simplenet_loss(t, f, hard_mining_ratio=0.1, hard_mining_weight=1.5)
 
 
 def test_simplenet_loss_computes_in_fp32_and_validates_inputs() -> None:

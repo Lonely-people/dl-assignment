@@ -1,0 +1,69 @@
+# feat/simplenet-hard-mining 分支实验：原始截断 L1 损失 + Top-K 困难正常样本损失融合。
+# 除 experiment.name 与 train.hard_mining_* 外，全部字段与已锁定的 configs/simplenet.yaml
+# （simplenet_base）一致，以便与 320×320 基线逐类对比。独立 experiment-id，不覆盖已锁定产物。
+#
+# 损失定义（N 为当前 batch 的正常特征数）：
+#   l_i^n = max(0, th_plus - D(z_i)),  l_i^a = max(0, D(z~_i) - th_minus)
+#   K = max(1, ceil(hard_mining_ratio * N)),  H = TopK({l_i^n}, K)
+#   L = (1 - w) * mean(l_i^n) + w * mean_{i in H}(l_i^n) + mean(l_i^a)
+# 其中 w = hard_mining_weight。w = 0 时退化为原始 SimpleNet 损失。
+experiment:
+  name: simplenet_hard_mining
+  seed: 42
+
+data:
+  image_size: [320, 320]  # [H, W]
+  train_split: train/good
+  validation: none
+  train_augmentation: none
+  mean: [0.485, 0.456, 0.406]
+  std: [0.229, 0.224, 0.225]
+  interpolation: bilinear
+
+model:
+  backbone: wide_resnet50_2
+  backbone_weights: IMAGENET1K_V1
+  layers: [layer2, layer3]
+  patch_size: 3
+  adapter_dim: 1536
+  adapter_bias: false
+  discriminator_hidden_dim: 1024
+  noise_std: 0.015
+  mix_noise: 1
+
+train:
+  epochs: 40
+  batch_size: 16
+  drop_last: true
+  optimizer: adamw
+  learning_rate: 0.0001
+  discriminator_lr_mult: 2.0
+  weight_decay: 0.00001
+  betas: [0.9, 0.999]
+  scheduler: cosine
+  min_lr: 0.000001
+  th_plus: 0.5
+  th_minus: -0.5
+  hard_mining_ratio: 0.1
+  hard_mining_weight: 0.3
+  amp: true
+  num_workers: 2
+  checkpoint_rule: last_epoch
+  save_every: 10
+
+eval:
+  batch_size: 8
+  amp: false
+  interpolation: bilinear
+  align_corners: false
+  gaussian_sigma: 0.0
+  image_score: max_after_restore
+  save_raw_maps: true
+
+# 零训练成本推理消融：复用本实验 checkpoint，只把推理端 gaussian_sigma 由 0.0 改为 4.0。
+# 类别选择沿用基线预设（bottle 物体 / carpet 纹理 / screw 细小结构）。
+ablation:
+  - name: gaussian_smoothing
+    categories: [bottle, carpet, screw]
+    gaussian_sigma: 4.0
+    reuse_baseline_checkpoint: true

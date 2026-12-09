@@ -61,7 +61,10 @@ _TRAIN_KEYS = {
     "num_workers",
     "checkpoint_rule",
     "save_every",
+    "hard_mining_ratio",
+    "hard_mining_weight",
 }
+_OPTIONAL_TRAIN_KEYS = {"hard_mining_ratio", "hard_mining_weight"}
 _EVAL_KEYS = {
     "batch_size",
     "amp",
@@ -271,7 +274,21 @@ def _validate_train(section: dict[str, Any]) -> dict[str, Any]:
         raise ConfigError("train.th_plus 与 train.th_minus 必须是数字")
     if float(th_plus) <= float(th_minus):
         raise ConfigError(f"train.th_plus ({th_plus}) 必须大于 train.th_minus ({th_minus})")
-    return {
+    hard_ratio = _require_number(
+        section.get("hard_mining_ratio", 0.0), "train.hard_mining_ratio"
+    )
+    hard_weight = _require_number(
+        section.get("hard_mining_weight", 0.0), "train.hard_mining_weight"
+    )
+    if hard_ratio > 1.0:
+        raise ConfigError(f"train.hard_mining_ratio 必须在 [0, 1] 内，收到 {hard_ratio}")
+    if hard_weight > 1.0:
+        raise ConfigError(f"train.hard_mining_weight 必须在 [0, 1] 内，收到 {hard_weight}")
+    if (hard_ratio > 0) != (hard_weight > 0):
+        raise ConfigError(
+            "train.hard_mining_ratio 与 train.hard_mining_weight 必须同时为正或同时为 0"
+        )
+    validated = {
         "epochs": epochs,
         "batch_size": batch_size,
         "drop_last": section["drop_last"],
@@ -289,6 +306,11 @@ def _validate_train(section: dict[str, Any]) -> dict[str, Any]:
         "checkpoint_rule": section["checkpoint_rule"],
         "save_every": save_every,
     }
+    # 仅在启用困难样本挖掘时写入哈希，保证未启用配置的 training_config_sha256 不变。
+    if hard_weight > 0:
+        validated["hard_mining_ratio"] = hard_ratio
+        validated["hard_mining_weight"] = hard_weight
+    return validated
 
 
 def _validate_eval(section: dict[str, Any]) -> dict[str, Any]:
@@ -475,7 +497,9 @@ def validate_config(raw: Mapping[str, Any]) -> Config:
     experiment = _validate_experiment(_require_section(raw, "experiment", _EXPERIMENT_KEYS))
     data = _validate_data(_require_section(raw, "data", _DATA_KEYS))
     model = _validate_model(_require_section(raw, "model", _MODEL_KEYS, optional=_OPTIONAL_MODEL_KEYS))
-    train = _validate_train(_require_section(raw, "train", _TRAIN_KEYS))
+    train = _validate_train(
+        _require_section(raw, "train", _TRAIN_KEYS, optional=_OPTIONAL_TRAIN_KEYS)
+    )
     eval_section = _validate_eval(_require_section(raw, "eval", _EVAL_KEYS))
     ablations = _validate_ablations(raw.get("ablation"))
     training_hash = _sha256(

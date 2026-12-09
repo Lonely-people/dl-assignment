@@ -1,3 +1,45 @@
+## P-hard-mining — SimpleNet 困难样本损失融合（2026-12-09，`feat/simplenet-hard-mining`）
+
+- 状态：IN_PROGRESS（代码与单元测试完成；正式训练/评测 NOT_RUN，等待学生确认计划）
+- 分支：从 `feat/simplenet` 的 `d810053` 创建 `feat/simplenet-hard-mining`。
+- 修改文件：`simplenet/losses.py`、`simplenet/config.py`、`simplenet/trainer.py`、
+  `configs/simplenet_hard_mining.yaml`、`tests/test_simplenet_loss_and_map.py`、
+  `tests/test_simplenet_config.py`、`tests/test_simplenet_trainer_and_eval.py`、
+  `docs/EXPERIMENT_PLAN.md`、`PROGRESS.md`。
+- 实现要点：
+  - `simplenet_loss` 新增 `hard_mining_ratio`/`hard_mining_weight`：按逐特征截断损失取
+    `K=max(1,ceil(rN))` 个 Top-K 正常特征，总损失为
+    `(1-w)*mean(l_n) + w*mean_topk(l_n) + mean(l_a)`；返回分项 `true_loss`/`hard_loss`/`fake_loss`。
+    `w=0` 时 `hard_loss=0`，与原始损失逐位一致（随机张量 `torch.equal` 回归测试）。
+  - 配置：`train.hard_mining_ratio`/`hard_mining_weight` 为可选字段；仅启用（w>0）时写入
+    `training_config_sha256`，因此 `configs/simplenet.yaml` 等既有配置哈希不变（实测仍为
+    `6a0bfdb9...`）。两者必须同时为正或同时为 0，否则报错。
+  - 训练器：`train.csv` 与 `train_summary.json` 新增 `hard_loss` 列/字段，逐 epoch 记录；
+    `train_summary.json` 记录 `hard_mining_ratio`/`hard_mining_weight`。
+- 执行命令（实际运行）：
+  ```bash
+  uv run --locked --no-sync python -m pytest tests/test_simplenet_loss_and_map.py tests/test_simplenet_config.py tests/test_simplenet_model.py -q
+  uv run --locked --no-sync python -m pytest tests/test_simplenet_trainer_and_eval.py -q
+  uv run --locked --no-sync python -m pytest tests/ -q
+  uv run --locked --no-sync python -m scripts.simplenet_train --config configs/simplenet_hard_mining.yaml --data-root dataset1 --category bottle --experiment-id simplenet_hm_smoke --smoke --device cuda
+  ```
+- 实际输出：25 passed（损失/配置/模型）；4 passed（训练器与评测，含新增 1 epoch
+  困难样本挖掘训练日志测试）；全套 220 passed。configs/simplenet.yaml 的训练配置哈希与
+  改动前一致。
+- bottle 正常训练图 1 epoch smoke（仅 `train/good`，209 张，batch 16，drop 1 张，13 次更新，
+  2.7 s）：loss=1.726766（true=0.2782, hard=0.4246, fake=1.0239），产物
+  `runs/simplenet_hm_smoke/bottle/` 标记 `SMOKE_ONLY`，不可用于正式评价。单轮损失不代表
+  性能，未读取任何测试图或 mask。
+- 配置变更及理由：新增 `configs/simplenet_hard_mining.yaml`（`r=0.1`、`w=0.3`），除
+  `experiment.name` 与 `train.hard_mining_*` 外与 `simplenet_base` 完全一致，初始值未经验证。
+- 依赖变更：无。
+- Git 提交：见本分支提交历史。
+- 阻塞/风险：正式训练与真实测试集评测均未运行；按项目规则，执行正式流程需先由学生审阅
+  `docs/EXPERIMENT_PLAN.md` 中登记的方案并生成 lock。困难样本加权可能改变判别边界、降低
+  微小异常召回，属待验证假设，不得预先宣称性能提升。
+- 下一项：学生确认 $r$/$w$ 与实验登记后，按 plan → lock → train → seal → evaluate →
+  ablation → summarize 流程执行。
+
 ## SimpleNet 384×384 分辨率对照完整实验（2026-12-07，`feat/simplenet`）
 
 - 状态：DONE（`simplenet_res384` 独立实验的计划锁定、15 类正式训练、checkpoint 清单冻结、15 类子进程课程指标评测、`gaussian_smoothing` 推理消融及汇总均已完成，`lock_check_error: null`）。本实验仅作输入分辨率对照，不覆盖已锁定的 `simplenet_base`（320×320）主结果。
