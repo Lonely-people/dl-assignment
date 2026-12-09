@@ -199,9 +199,43 @@ def build_reuse_summary(
             summary["subset_macro"]["pixel_delta"] = _subset_mean(baseline_rows, "pixel_delta")
     else:
         summary["reason"] = status["reason"]
-    summary["ablations"] = []
+    # 复用实验的消融同样只覆盖预先登记的子集；差值相对基线同类别结果。
+    summary["ablations"] = collect_reuse_ablations(experiment_dir, baseline_dir)
     summary["lock_check_error"] = reuse_failure_reason(experiment_dir, baseline_dir, check_lock=check_lock)
     return summary, rows
+
+
+def collect_reuse_ablations(experiment_dir: Path, baseline_dir: Path) -> list[dict[str, Any]]:
+    """收集复用基线实验的消融指标，并附上与基线同类别结果的未舍入差值。"""
+    results: list[dict[str, Any]] = []
+    ablation_root = experiment_dir / "ablations"
+    if not ablation_root.is_dir():
+        return results
+    for ablation_dir in sorted(p for p in ablation_root.iterdir() if p.is_dir()):
+        for category_dir in sorted(p for p in ablation_dir.iterdir() if p.is_dir()):
+            metrics_path = category_dir / "metrics.json"
+            if not metrics_path.is_file():
+                continue
+            payload = json.loads(metrics_path.read_text(encoding="utf-8"))
+            record: dict[str, Any] = {
+                "ablation": ablation_dir.name,
+                "category": category_dir.name,
+                "image_auroc": float(payload["image_auroc"]),
+                "pixel_auroc": float(payload["pixel_auroc"]),
+                "gaussian_sigma": payload.get("gaussian_sigma"),
+                "tta": payload.get("tta"),
+                "ablation_config_sha256": payload.get("ablation_config_sha256"),
+                "status": payload.get("status"),
+            }
+            baseline_path = baseline_dir / category_dir.name / "metrics.json"
+            if baseline_path.is_file():
+                baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+                record["baseline_image_auroc"] = float(baseline["image_auroc"])
+                record["baseline_pixel_auroc"] = float(baseline["pixel_auroc"])
+                record["image_delta"] = record["image_auroc"] - record["baseline_image_auroc"]
+                record["pixel_delta"] = record["pixel_auroc"] - record["baseline_pixel_auroc"]
+            results.append(record)
+    return results
 
 
 def reuse_failure_reason(
@@ -265,6 +299,24 @@ def reuse_results_markdown(rows: list[dict[str, Any]], summary: dict[str, Any]) 
             f"| {_fmt_signed(sub.get('image_delta', float('nan')))} | — "
             f"| **{sub['pixel_auroc_4dp']}** | {_fmt_signed(sub.get('pixel_delta', float('nan')))} |"
         )
+    if summary.get("ablations"):
+        lines += [
+            "",
+            "## 消融（复用同一基线 checkpoint，仅改推理端 TTA 参数）",
+            "",
+            "| Ablation | Alpha | Penalty | Category | Baseline Image | Image AUROC | ΔImage "
+            "| Baseline Pixel | Pixel AUROC | ΔPixel |",
+            "|---|---:|---:|---|---:|---:|---:|---:|---:|---:|",
+        ]
+        for entry in summary["ablations"]:
+            tta = entry.get("tta") or {}
+            lines.append(
+                f"| {entry['ablation']} | {tta.get('alpha', '—')} | {tta.get('penalty', '—')} "
+                f"| {entry['category']} | {_fmt(entry.get('baseline_image_auroc', float('nan')))} "
+                f"| {_fmt(entry['image_auroc'])} | {_fmt_signed(entry.get('image_delta', float('nan')))} "
+                f"| {_fmt(entry.get('baseline_pixel_auroc', float('nan')))} "
+                f"| {_fmt(entry['pixel_auroc'])} | {_fmt_signed(entry.get('pixel_delta', float('nan')))} |"
+            )
     lines.append("")
     return "\n".join(lines)
 
@@ -348,7 +400,20 @@ def write_results_csv(path: Path, rows: list[dict[str, Any]], summary: dict[str,
         writer.writeheader()
         for row in rows:
             writer.writerow({key: row[key] for key in RESULT_FIELDS})
-        if summary["status"] == "COMPLETED":
+        if summary.get("variant") == "reuse_baseline_checkpoint":
+            # 复用实验只覆盖预先登记的子集，不得写成能冒充 15 类宏平均的 MACRO(15) 行。
+            if summary["status"] == "COMPLETED" and "subset_macro" in summary:
+                sub = summary["subset_macro"]
+                writer.writerow(
+                    {
+                        "category": f"SUBSET({len(sub['categories'])})",
+                        "image_auroc": sub["image_auroc"],
+                        "pixel_auroc": sub["pixel_auroc"],
+                        "n_test_good": sum(row["n_test_good"] or 0 for row in rows),
+                        "n_test_anomaly": sum(row["n_test_anomaly"] or 0 for row in rows),
+                    }
+                )
+        elif summary["status"] == "COMPLETED":
             writer.writerow(
                 {
                     "category": "MACRO(15)",
@@ -433,11 +498,21 @@ def main(argv: list[str] | None = None) -> int:
     write_results_csv(experiment_dir / "results.csv", rows, summary)
     write_json(experiment_dir / "summary.json", summary)
     if summary["status"] == "COMPLETED":
-        print(
-            f"主结果宏平均：Image {summary['baseline']['image_auroc_4dp']} "
-            f"Pixel {summary['baseline']['pixel_auroc_4dp']}（15 类）；"
-            f"消融 {len({e['ablation'] for e in summary['ablations']})} 项"
-        )
+        if summary.get("variant") == "reuse_baseline_checkpoint":
+            sub = summary["subset_macro"]
+            print(
+                f"子集均值（{len(sub['categories'])} 类，非 15 类宏平均）："
+                f"Image {sub['image_auroc_4dp']} / Pixel {sub['pixel_auroc_4dp']}；"
+                f"差值 ΔImage {_fmt_signed(sub.get('image_delta', float('nan')))} / "
+                f"ΔPixel {_fmt_signed(sub.get('pixel_delta', float('nan')))}；"
+                f"消融 {len({e['ablation'] for e in summary['ablations']})} 项"
+            )
+        else:
+            print(
+                f"主结果宏平均：Image {summary['baseline']['image_auroc_4dp']} "
+                f"Pixel {summary['baseline']['pixel_auroc_4dp']}（15 类）；"
+                f"消融 {len({e['ablation'] for e in summary['ablations']})} 项"
+            )
     else:
         print(f"主结果 INCOMPLETE：完成 {summary['categories_completed']}/15 类", file=sys.stderr)
     if args.baseline_id is not None:

@@ -417,3 +417,62 @@ def test_tta_lock_rejects_missing_baseline_manifest(
     ])
     assert exit_code == 1
     assert not (runs / "sn_tta" / "experiment_lock.json").exists()
+
+
+def test_tta_summarize_main_writes_subset_results_and_ablations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """复用实验的 summarize --baseline-id 必须完成，且不得写出空值的 MACRO(15) 行。"""
+    import simplenet.evaluator as evaluator
+
+    _, baseline_exp = _seed_locked_baseline(
+        tmp_path, monkeypatch, experiment="sn_base", categories=["bottle"]
+    )
+    baseline_cfg = tmp_path / "sn_base.yaml"
+    cfg = _tta_reuse_config(tmp_path, baseline_cfg, "sn_base")
+    runs = tmp_path / "runs"
+    root = tmp_path / "data"
+    exp = runs / "sn_tta"
+
+    evaluator.evaluate_category(
+        load_config(str(baseline_cfg)),
+        root,
+        "bottle",
+        baseline_exp / "bottle" / "checkpoints" / "last.pt",
+        baseline_exp / "bottle",
+        device="cpu",
+        backbone=BackboneExtractor.random_for_test("resnet18"),
+    )
+    assert run_all_main([
+        "--stage", "lock", "--config", str(cfg), "--data-root", str(root),
+        "--experiment-id", "sn_tta", "--runs-dir", str(runs), "--confirm-plan",
+    ]) == 0
+    original = evaluator.evaluate_category
+
+    def _patched(*args, **kwargs):
+        kwargs.setdefault("backbone", BackboneExtractor.random_for_test("resnet18"))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(evaluator, "evaluate_category", _patched)
+    for stage in ("evaluate", "ablation"):
+        assert run_all_main([
+            "--stage", stage, "--config", str(cfg), "--data-root", str(root),
+            "--experiment-id", "sn_tta", "--runs-dir", str(runs), "--device", "cpu",
+        ]) == 0
+
+    from scripts.simplenet_summarize import main as summarize_main
+
+    assert summarize_main([
+        "--experiment-id", "sn_tta", "--runs-dir", str(runs), "--baseline-id", "sn_base",
+    ]) == 0
+    summary = json.loads((exp / "summary.json").read_text())
+    assert summary["variant"] == "reuse_baseline_checkpoint"
+    assert summary["status"] == "COMPLETED"
+    assert len(summary["ablations"]) == 1
+    assert summary["ablations"][0]["ablation"] == "tta_mean"
+    assert summary["lock_check_error"] is None
+    csv_rows = (exp / "results.csv").read_text().strip().splitlines()
+    assert not any(row.startswith("MACRO(15)") for row in csv_rows)
+    assert any(row.startswith("SUBSET(1)") for row in csv_rows)
+    markdown = (exp / "results.md").read_text()
+    assert "Subset mean (1)" in markdown and "tta_mean" in markdown
