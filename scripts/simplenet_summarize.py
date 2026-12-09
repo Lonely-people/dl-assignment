@@ -197,12 +197,42 @@ def build_reuse_summary(
             )
             summary["subset_macro"]["image_delta"] = _subset_mean(baseline_rows, "image_delta")
             summary["subset_macro"]["pixel_delta"] = _subset_mean(baseline_rows, "pixel_delta")
+        # 覆盖全部 15 类时该均值就是真正的 15 类宏平均，标签必须如实反映。
+        summary["macro_scope"] = (
+            "all_15_categories" if set(category_list) == set(CATEGORIES) else "subset"
+        )
     else:
         summary["reason"] = status["reason"]
     # 复用实验的消融同样只覆盖预先登记的子集；差值相对基线同类别结果。
     summary["ablations"] = collect_reuse_ablations(experiment_dir, baseline_dir)
+    summary["ablation_macro"] = _ablation_macro(summary["ablations"])
     summary["lock_check_error"] = reuse_failure_reason(experiment_dir, baseline_dir, check_lock=check_lock)
     return summary, rows
+
+
+def _ablation_macro(entries: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """按消融名对覆盖到的类别等权平均；只汇总存在基线差值的完整条目。"""
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for entry in entries:
+        if "image_delta" not in entry:
+            continue
+        grouped.setdefault(entry["ablation"], []).append(entry)
+    result: dict[str, dict[str, Any]] = {}
+    for name, group in grouped.items():
+        agg: dict[str, Any] = {
+            "n_categories": len(group),
+            "categories": [entry["category"] for entry in group],
+            "image_auroc": _subset_mean(group, "image_auroc"),
+            "pixel_auroc": _subset_mean(group, "pixel_auroc"),
+            "baseline_image_auroc": _subset_mean(group, "baseline_image_auroc"),
+            "baseline_pixel_auroc": _subset_mean(group, "baseline_pixel_auroc"),
+        }
+        agg["image_delta"] = _subset_mean(group, "image_delta")
+        agg["pixel_delta"] = _subset_mean(group, "pixel_delta")
+        agg["image_auroc_4dp"] = _fmt(agg["image_auroc"])
+        agg["pixel_auroc_4dp"] = _fmt(agg["pixel_auroc"])
+        result[name] = agg
+    return result
 
 
 def collect_reuse_ablations(experiment_dir: Path, baseline_dir: Path) -> list[dict[str, Any]]:
@@ -260,27 +290,35 @@ def reuse_failure_reason(
 
 
 def reuse_results_markdown(rows: list[dict[str, Any]], summary: dict[str, Any]) -> str:
+    full_scope = summary.get("macro_scope") == "all_15_categories"
+    mean_label = "Macro (15)" if full_scope else "Subset mean"
     categories = ", ".join(summary.get("subset_macro", {}).get("categories", summary.get("categories_planned", []))) or "—"
     if summary.get("status") == "COMPLETED" and "subset_macro" in summary:
         sub = summary["subset_macro"]
+        baseline_label = "基线 15 类宏平均" if full_scope else "基线子集均值"
         baseline_note = (
-            f"- 基线子集均值：Image {_fmt(sub['baseline_image_auroc'])} / "
+            f"- {baseline_label}：Image {_fmt(sub['baseline_image_auroc'])} / "
             f"Pixel {_fmt(sub['baseline_pixel_auroc'])}；"
-            f"子集差值 ΔImage {_fmt_signed(sub['image_delta'])} / "
+            f"差值 ΔImage {_fmt_signed(sub['image_delta'])} / "
             f"ΔPixel {_fmt_signed(sub['pixel_delta'])}"
             if "baseline_image_auroc" in sub
-            else "- 基线子集均值：缺失"
+            else f"- {baseline_label}：缺失"
         )
     else:
-        baseline_note = "- 子集尚未完成，未计算子集均值。"
+        baseline_note = f"- {scope_zh}尚未完成，未计算。"
+    scope_note = (
+        "- 说明：覆盖全部 15 类，均值即等权 15 类宏平均；差值为未舍入值相减。"
+        if full_scope
+        else "- 说明：子集均值只与基线同一子集比较，不与 15 类宏平均直接比较；差值为未舍入值相减。"
+    )
     lines = [
         "# SimpleNet 复用基线 checkpoint 的推理实验",
         "",
         f"- 实验：`{summary['experiment_id']}`（复用 `{summary['baseline_experiment_id']}` 的 checkpoint）",
-        f"- 类别子集：{categories}",
+        f"- 类别：{categories}",
         f"- 状态：**{summary['status']}**（完成 {summary['categories_completed']} 类）",
         baseline_note,
-        "- 说明：子集均值只与基线同一子集比较，不与 15 类宏平均直接比较；差值为未舍入值相减。",
+        scope_note,
         "",
         "| Category | Baseline Image | Image AUROC | ΔImage | Baseline Pixel | Pixel AUROC | ΔPixel |",
         "|---|---:|---:|---:|---:|---:|---:|",
@@ -295,7 +333,7 @@ def reuse_results_markdown(rows: list[dict[str, Any]], summary: dict[str, Any]) 
     if "subset_macro" in summary:
         sub = summary["subset_macro"]
         lines.append(
-            f"| **Subset mean ({len(sub['categories'])})** | — | **{sub['image_auroc_4dp']}** "
+            f"| **{mean_label} ({len(sub['categories'])})** | — | **{sub['image_auroc_4dp']}** "
             f"| {_fmt_signed(sub.get('image_delta', float('nan')))} | — "
             f"| **{sub['pixel_auroc_4dp']}** | {_fmt_signed(sub.get('pixel_delta', float('nan')))} |"
         )
@@ -316,6 +354,19 @@ def reuse_results_markdown(rows: list[dict[str, Any]], summary: dict[str, Any]) 
                 f"| {_fmt(entry['image_auroc'])} | {_fmt_signed(entry.get('image_delta', float('nan')))} "
                 f"| {_fmt(entry.get('baseline_pixel_auroc', float('nan')))} "
                 f"| {_fmt(entry['pixel_auroc'])} | {_fmt_signed(entry.get('pixel_delta', float('nan')))} |"
+            )
+        lines += [
+            "",
+            "### 消融均值（每个变体覆盖的类别等权平均）",
+            "",
+            "| Ablation | Categories | Image AUROC | ΔImage | Pixel AUROC | ΔPixel |",
+            "|---|---:|---:|---:|---:|---:|",
+        ]
+        for name, agg in summary.get("ablation_macro", {}).items():
+            lines.append(
+                f"| {name} | {agg['n_categories']} | **{agg['image_auroc_4dp']}** "
+                f"| {_fmt_signed(agg.get('image_delta', float('nan')))} "
+                f"| **{agg['pixel_auroc_4dp']}** | {_fmt_signed(agg.get('pixel_delta', float('nan')))} |"
             )
     lines.append("")
     return "\n".join(lines)
@@ -404,9 +455,14 @@ def write_results_csv(path: Path, rows: list[dict[str, Any]], summary: dict[str,
             # 复用实验只覆盖预先登记的子集，不得写成能冒充 15 类宏平均的 MACRO(15) 行。
             if summary["status"] == "COMPLETED" and "subset_macro" in summary:
                 sub = summary["subset_macro"]
+                write_results_csv_subset = (
+                    "MACRO(15)"
+                    if summary.get("macro_scope") == "all_15_categories"
+                    else f"SUBSET({len(sub['categories'])})"
+                )
                 writer.writerow(
                     {
-                        "category": f"SUBSET({len(sub['categories'])})",
+                        "category": write_results_csv_subset,
                         "image_auroc": sub["image_auroc"],
                         "pixel_auroc": sub["pixel_auroc"],
                         "n_test_good": sum(row["n_test_good"] or 0 for row in rows),
@@ -500,8 +556,13 @@ def main(argv: list[str] | None = None) -> int:
     if summary["status"] == "COMPLETED":
         if summary.get("variant") == "reuse_baseline_checkpoint":
             sub = summary["subset_macro"]
+            label = (
+                "15 类宏平均"
+                if summary.get("macro_scope") == "all_15_categories"
+                else f"子集均值（{len(sub['categories'])} 类，非 15 类宏平均）"
+            )
             print(
-                f"子集均值（{len(sub['categories'])} 类，非 15 类宏平均）："
+                f"{label}："
                 f"Image {sub['image_auroc_4dp']} / Pixel {sub['pixel_auroc_4dp']}；"
                 f"差值 ΔImage {_fmt_signed(sub.get('image_delta', float('nan')))} / "
                 f"ΔPixel {_fmt_signed(sub.get('pixel_delta', float('nan')))}；"

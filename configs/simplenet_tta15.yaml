@@ -1,0 +1,117 @@
+# simplenet_tta15：Residual TTA Stability Scoring 的 15 类完整评测与消融（仅推理，不训练）。
+#
+# 与 configs/simplenet_tta.yaml 的 TTA 参数完全一致（alpha=0.5、penalty=0.5、
+# brightness_factors=[0.95, 1.05]、双翻转关闭），未根据前 3 类结果修改任何参数。
+# 区别仅在于：
+#   1. baseline.categories 扩展到全部 15 类，复用 `simplenet_base` 的 15 个已冻结 checkpoint；
+#   2. eval.save_raw_maps=false，原尺寸 float32 异常图不落盘（15 类约 6.0 GiB），
+#      逐类指标仍由课程 metrics.py 在同一子进程中完整计算，指标定义不变。
+#      `raw_maps_retained: false` 必须写入 summary.json 与实验计划。
+#
+# 评分定义（K 为视图数，第 0 个视图恒为原图）：
+#   mu(p)    = mean_k S_k(p)
+#   sigma(p) = sqrt(mean_k (S_k(p) - mu(p))^2)      # 总体标准差
+#   S_tta(p) = mu(p) - penalty * sigma(p)
+#   S_final(p) = alpha * S_0(p) + (1 - alpha) * S_tta(p)
+#   image_score = max_p S_final(p)（沿用原有原尺寸恢复后取最大值）
+
+experiment:
+  name: simplenet_tta15
+  seed: 42
+
+data:
+  image_size: [320, 320]       # 必须与基线 checkpoint 的训练分辨率一致
+  train_split: train/good
+  validation: none
+  train_augmentation: none
+  mean: [0.485, 0.456, 0.406]
+  std: [0.229, 0.224, 0.225]
+  interpolation: bilinear
+
+model:
+  backbone: wide_resnet50_2
+  backbone_weights: IMAGENET1K_V1
+  layers: [layer2, layer3]
+  patch_size: 3
+  adapter_dim: 1536
+  adapter_bias: false
+  discriminator_hidden_dim: 1024
+  noise_std: 0.015
+  mix_noise: 1
+
+train:
+  epochs: 40
+  batch_size: 16
+  drop_last: true
+  optimizer: adamw
+  learning_rate: 0.0001
+  discriminator_lr_mult: 2.0
+  weight_decay: 0.00001
+  betas: [0.9, 0.999]
+  scheduler: cosine
+  min_lr: 0.000001
+  th_plus: 0.5
+  th_minus: -0.5
+  amp: true
+  num_workers: 2
+  checkpoint_rule: last_epoch
+  save_every: 10
+
+eval:
+  batch_size: 8
+  amp: false
+  interpolation: bilinear
+  align_corners: false
+  gaussian_sigma: 0.0
+  image_score: max_after_restore
+  save_raw_maps: false          # 见文件头：显式记录 raw_maps_retained=false
+  tta:
+    enabled: true
+    alpha: 0.5
+    penalty: 0.5
+    brightness_factors: [0.95, 1.05]
+    horizontal_flip: false
+    vertical_flip: false
+
+# 复用已锁定的 simplenet_base（训练配置哈希 6a0bfdb9…）的 15 个 checkpoint。
+baseline:
+  experiment_id: simplenet_base
+  categories: [carpet, grid, leather, tile, wood, bottle, cable, capsule, hazelnut, metal_nut, pill, screw, toothbrush, transistor, zipper]
+
+# 预先登记的评分消融：与 simplenet_tta.yaml 相同的参数组合，仅扩展到 15 类。
+ablation:
+  - name: tta_mean
+    categories: [carpet, grid, leather, tile, wood, bottle, cable, capsule, hazelnut, metal_nut, pill, screw, toothbrush, transistor, zipper]
+    gaussian_sigma: 0.0
+    tta:
+      enabled: true
+      alpha: 0.0
+      penalty: 0.0
+      brightness_factors: [0.95, 1.05]
+      horizontal_flip: false
+      vertical_flip: false
+    reuse_baseline_checkpoint: true
+
+  - name: tta_std
+    categories: [carpet, grid, leather, tile, wood, bottle, cable, capsule, hazelnut, metal_nut, pill, screw, toothbrush, transistor, zipper]
+    gaussian_sigma: 0.0
+    tta:
+      enabled: true
+      alpha: 0.0
+      penalty: 0.5
+      brightness_factors: [0.95, 1.05]
+      horizontal_flip: false
+      vertical_flip: false
+    reuse_baseline_checkpoint: true
+
+  - name: tta_residual
+    categories: [carpet, grid, leather, tile, wood, bottle, cable, capsule, hazelnut, metal_nut, pill, screw, toothbrush, transistor, zipper]
+    gaussian_sigma: 0.0
+    tta:
+      enabled: true
+      alpha: 0.5
+      penalty: 0.5
+      brightness_factors: [0.95, 1.05]
+      horizontal_flip: false
+      vertical_flip: false
+    reuse_baseline_checkpoint: true

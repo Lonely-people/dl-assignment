@@ -476,3 +476,53 @@ def test_tta_summarize_main_writes_subset_results_and_ablations(
     assert any(row.startswith("SUBSET(1)") for row in csv_rows)
     markdown = (exp / "results.md").read_text()
     assert "Subset mean (1)" in markdown and "tta_mean" in markdown
+
+
+def test_tta_summarize_full_scope_labels_macro_and_ablation_means(
+    tmp_path: Path,
+) -> None:
+    """覆盖全部 15 类时必须标为 15 类宏平均，并给出每项消融的类别均值。"""
+    from scripts.simplenet_summarize import build_reuse_summary, write_results_csv
+    from stfpm.constants import CATEGORIES
+
+    exp = tmp_path / "sn_tta"
+    base = tmp_path / "sn_base"
+    for index, category in enumerate(CATEGORIES):
+        for root, image in ((exp, 0.9), (base, 0.8)):
+            write_json(
+                root / category / "metrics.json",
+                {
+                    "method": "SimpleNet",
+                    "category": category,
+                    "image_auroc": image + index * 1e-4,
+                    "pixel_auroc": 0.8,
+                    "n_test_good": 1,
+                    "n_test_anomaly": 1,
+                    "status": "COMPLETED",
+                },
+            )
+        write_json(
+            exp / "ablations" / "tta_mean" / category / "metrics.json",
+            {
+                "method": "SimpleNet",
+                "category": category,
+                "image_auroc": 0.85,
+                "pixel_auroc": 0.7,
+                "tta": {"alpha": 0.0, "penalty": 0.0},
+                "status": "COMPLETED",
+            },
+        )
+    summary, rows = build_reuse_summary(
+        exp, base, categories=CATEGORIES, check_lock=False
+    )
+    assert summary["macro_scope"] == "all_15_categories"
+    assert len(rows) == 15
+    macro = summary["ablation_macro"]["tta_mean"]
+    assert macro["n_categories"] == 15
+    assert macro["image_auroc"] == pytest.approx(0.85)
+    baseline_mean = sum(0.8 + i * 1e-4 for i in range(15)) / 15
+    assert macro["image_delta"] == pytest.approx(0.85 - baseline_mean)
+
+    write_results_csv(tmp_path / "results.csv", rows, summary)
+    csv_rows = (tmp_path / "results.csv").read_text().strip().splitlines()
+    assert any(row.startswith("MACRO(15)") for row in csv_rows)
