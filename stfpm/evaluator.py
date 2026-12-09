@@ -56,11 +56,12 @@ class CategoryPrediction:
     maps: list[np.ndarray] = field(default_factory=list)
     masks: list[np.ndarray] = field(default_factory=list)
 
-    def check_complete(self) -> None:
+    def check_complete(self, *, maps_on_disk: bool = False) -> None:
         n = len(self.metadata)
         if n == 0:
             raise EvaluationError(f"{self.category}: 没有任何测试样本")
-        for name in ("image_scores", "maps", "masks"):
+        names = ("image_scores", "masks") if maps_on_disk else ("image_scores", "maps", "masks")
+        for name in names:
             if len(getattr(self, name)) != n:
                 raise EvaluationError(
                     f"{self.category}: {name} 数量 {len(getattr(self, name))} != metadata {n}"

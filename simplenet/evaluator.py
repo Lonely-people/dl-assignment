@@ -72,7 +72,10 @@ def predict_category(
     gaussian_sigma: float,
     map_dir: Path | None,
     batch_size: int,
+    retain_maps: bool = True,
 ) -> CategoryPrediction:
+    if not retain_maps and map_dir is None:
+        raise ValueError("不保留内存异常图时必须提供 map_dir")
     loader = DataLoader(
         dataset,
         batch_size=batch_size,
@@ -112,9 +115,10 @@ def predict_category(
                 np.save(target, anomaly_map)
             prediction.metadata.append(meta)
             prediction.image_scores.append(float(score))
-            prediction.maps.append(anomaly_map)
+            if retain_maps:
+                prediction.maps.append(anomaly_map)
             prediction.masks.append(mask)
-    prediction.check_complete()
+    prediction.check_complete(maps_on_disk=not retain_maps)
     return prediction
 
 
@@ -164,6 +168,7 @@ def evaluate_category(
         gaussian_sigma=use_sigma,
         map_dir=map_dir,
         batch_size=int(eval_config["batch_size"]),
+        retain_maps=map_dir is None,
     )
     inference_seconds = timer.stop("inference")
 

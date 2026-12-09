@@ -12,10 +12,11 @@ import yaml
 from PIL import Image
 
 from simplenet.config import load_config
-from simplenet.evaluator import evaluate_category
+from simplenet.evaluator import evaluate_category, predict_category
 from simplenet.locking import LockError
 from simplenet.model import BackboneExtractor, build_simplenet
 from simplenet.trainer import TrainResult, TrainingError, train_category
+from stfpm.data import MVTecEvalDataset
 
 CATEGORY = "bottle"
 
@@ -161,3 +162,28 @@ def test_evaluate_category_end_to_end_and_rejects_random_backbone(tmp_path: Path
     assert len(saved_npy) == 2
     assert np.load(saved_npy[0]).shape == (24, 40) or np.load(saved_npy[1]).shape == (24, 40)
     assert np.load(saved_npy[0]).dtype == np.float32
+
+
+def test_disk_backed_prediction_matches_memory_prediction(tmp_path: Path) -> None:
+    root = _build_data_root(tmp_path)
+    config, _ = _config_file(tmp_path)
+    dataset = MVTecEvalDataset(root, CATEGORY, config.image_size)
+
+    class FixtureModel(torch.nn.Module):
+        def predict_patch_scores(self, images):
+            return images[:, :1, ::4, ::4]
+
+    model = FixtureModel()
+    kwargs = dict(device=torch.device("cpu"), gaussian_sigma=0.0, batch_size=2)
+    memory = predict_category(model, dataset, config, map_dir=None, **kwargs)
+    map_dir = tmp_path / "maps"
+    disk = predict_category(model, dataset, config, map_dir=map_dir, retain_maps=False, **kwargs)
+    assert disk.maps == []
+    assert disk.image_scores == memory.image_scores
+    assert [m.sample_id for m in disk.metadata] == [m.sample_id for m in memory.metadata]
+    for meta, expected, mask, expected_mask in zip(disk.metadata, memory.maps, disk.masks, memory.masks):
+        path = map_dir / Path(meta.sample_id).relative_to(CATEGORY).with_suffix(".npy")
+        np.testing.assert_array_equal(np.load(path), expected)
+        np.testing.assert_array_equal(mask, expected_mask)
+    with pytest.raises(ValueError, match="map_dir"):
+        predict_category(model, dataset, config, map_dir=None, retain_maps=False, **kwargs)

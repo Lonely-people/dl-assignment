@@ -890,3 +890,11 @@
 - 配置：P4 选择并维持已有 batch 16，因完整 batch 仅丢弃 1 张；正式配置仍待 P5 确认。依赖变更：无。
 - 阻塞/风险：历史课程函数压测峰值 7,878 MiB，超过当时可用 RAM 60%；先前 1,435 MiB 是已移除的替代算法结果，不能当作课程函数结果。正式评测前需解决内存问题且遵守课程统一评分要求。未验证 50 epoch 收敛，不启动正式长训练或锁定正式计划。
 - 下一项：基于训练数据补充 P5 收敛证据与资源计划；在正式测试前解决精确课程评分器内存风险，并由学生确认完整方案。
+## SimpleNet 保存异常图时的内存优化（2026-12-10）
+
+- 状态：DONE（工程优化，未变更模型和评分规则）；分支 `codex/simplenet-optimize` 从 `feat/simplenet` 的 `d810053` 创建。
+- 修改文件：`simplenet/evaluator.py`、`stfpm/evaluator.py`、`tests/test_simplenet_trainer_and_eval.py`、`PROGRESS.md`、`docs/AI_USAGE.md`。
+- 保存原始异常图时，逐图写盘后不再保留全类别地图的内存副本；继续保留 mask，并复用既有子进程读取原始地图的流程。其他调用默认仍保留内存地图。
+- 执行命令：`uv run --locked --no-sync python -m pytest tests/test_simplenet_trainer_and_eval.py tests/test_evaluation.py -q`（13 passed in 7.01s）；`uv run --locked --no-sync python -m pytest tests/ -q`（216 passed in 23.25s）。人工 fixture 对照确认原图尺寸 float32 地图逐位相同、图像分数和 mask 一致。
+- 配置及依赖变更：无。真实测试集推理、正式训练和实际峰值内存基准：NOT_RUN；未声称准确率或运行时间提升。源码变更会影响既有实验的源码锁定校验，不得绕过锁定重跑正式评价。
+- Git 提交：见本阶段提交历史。下一项：如需模型精度优化，先明确遵守已有测试集防泄漏约束的独立评估方案。
