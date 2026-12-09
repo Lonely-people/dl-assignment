@@ -42,7 +42,7 @@ train:
   amp: true
   num_workers: 2
   checkpoint_rule: last_epoch
-  save_every: 10
+  save_every: 40  # 存储决策：38GiB 内需容纳两方法 24 次训练，仅保留末轮与 last
 
 eval:
   batch_size: 8
@@ -51,6 +51,6 @@ eval:
   align_corners: false
   gaussian_sigma: 0.0
   image_score: max_after_restore
-  save_raw_maps: true
+  save_raw_maps: false  # 学生确认不长期保留原尺寸 .npy；指标仍按全像素计算
 
 ablation: []

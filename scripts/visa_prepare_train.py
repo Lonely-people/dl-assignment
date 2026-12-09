@@ -73,7 +73,12 @@ def main():
             if destination.parent.resolve() != root.joinpath(*PurePosixPath(member.name).parts[:-1]):
                 raise ValueError("提取路径存在符号链接")
             if destination.exists():
-                raise FileExistsError(f"目标文件已存在，拒绝覆盖：{destination}")
+                # 已提取过的数据不覆盖；仅当大小与归档一致时视为已完成。
+                if destination.stat().st_size != member.size:
+                    raise FileExistsError(f"目标文件已存在且大小不符，拒绝覆盖：{destination}")
+                missing.remove(member.name)
+                written.add(member.name)
+                continue
             source = archive.extractfile(member)
             if source is None:
                 raise ValueError("压缩包成员不可读取")

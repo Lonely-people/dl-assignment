@@ -97,8 +97,8 @@ def test_prepare_test_stage_extracts_images_and_masks(tmp_path, monkeypatch):
     assert (tmp_path / "candle/Data/Masks/Anomaly/ab.png").is_file()
     # 训练阶段未提取时，训练读取仍不受影响
     assert not (tmp_path / "candle/Data/Images/Normal/train.JPG").exists()
-    with pytest.raises(FileExistsError):
-        prepare.main()
+    # 重复运行时已存在的同大小文件视为完成，不覆盖也不报错
+    prepare.main()
 
 
 def test_evaluation_rejects_train_test_overlap(tmp_path):

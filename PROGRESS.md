@@ -938,3 +938,11 @@
 - 检查结果：未读取任何 VisA 测试图像或 mask；pilot 只使用 candle `train` 正常图。正式锁定、两方法 12 类训练（估算约 42,960 步）、测试集评价、原尺寸地图保留/归档和磁盘配额仍需学生确认；`/media/nyans/OS` 只读，输出须另定目录。
 - 阻塞/风险：本机 `/home` 余约 12 GiB；VisA 训练图约 1.42 GiB 尚未全部解包，两套正式产物（checkpoint + maps）超出现有空闲，需先与学生确认 `--runs-dir`、保留策略与解包空间。跨数据集/预训练数据重叠仍未核验。
 - 下一项：学生核验代码与实验方案 → 确认存储与保留策略 → 解包所需类别正常训练图 → `plan` → `lock --confirm-plan` → 两方法 12 类训练与冻结 → 冻结后提取测试数据 → 评价与汇总。
+
+### VisA 正式配置的存储决策（学生确认，2026-12-10）
+
+- 学生确认：现在推进两组（base + multinoise）的锁定与 12 类训练；原始异常图不长期保留。
+- 因此在**锁定与任何测试集评测之前**固定 `eval.save_raw_maps: false`（指标仍由子进程课程函数按全像素计算，不改变定义）与 `train.save_every: 40`（每类只保留 `last.pt` 与末轮 `epoch_040.pt`）。这些是存储决策，不是测试表现调参。
+- 估算：每方法 checkpoint 约 3.8 GiB、两方法约 7.6 GiB；`/home` 余约 12 GiB，另需少量 train.csv/train_summary 与指标临时文件。正式产物写入仓库内 `runs/`（`/media/nyans/OS` 为只读，不可用）。
+- `scripts/visa_prepare_train.py` 重复运行改为幂等：已存在且大小与归档一致的成员视为完成，不覆盖。
+- 命令：`uv run --locked --no-sync python -m pytest tests/ -q` → `234 passed`。
