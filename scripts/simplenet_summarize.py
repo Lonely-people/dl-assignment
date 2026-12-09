@@ -27,6 +27,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--experiment-id", required=True)
     parser.add_argument("--runs-dir", default=str(DEFAULT_RUNS_DIR))
     parser.add_argument(
+        "--baseline-id",
+        default=None,
+        help="复用基线 checkpoint 的推理实验：从该已锁定实验读取基线与差值来源",
+    )
+    parser.add_argument(
         "--no-lock-check",
         action="store_true",
         help="仅供 fixture 测试；正式汇总必须校验锁定文件与清单",
@@ -52,10 +57,12 @@ def _load_metrics(run_dir: Path, *, category: str) -> dict[str, Any]:
     return payload
 
 
-def collect_baseline(experiment_dir: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def collect_baseline(
+    experiment_dir: Path, categories: tuple[str, ...] = CATEGORIES
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     missing: list[str] = []
-    for category in CATEGORIES:
+    for category in categories:
         try:
             payload = _load_metrics(experiment_dir / category, category=category)
         except (FileNotFoundError, ValueError) as exc:
@@ -107,6 +114,175 @@ def collect_ablations(experiment_dir: Path) -> list[dict[str, Any]]:
 
 def _fmt(value: float) -> str:
     return f"{value:.4f}"
+
+
+def _subset_mean(rows: list[dict[str, Any]], key: str) -> float:
+    """在未舍入值上对给定子集等权平均；缺失字段的样本不参与统计。"""
+    values = [float(row[key]) for row in rows if key in row]
+    if not values:
+        raise ValueError(f"没有可用于 {key} 的类别结果")
+    return sum(values) / len(values)
+
+
+def _category_scores(experiment_dir: Path, categories: list[str]) -> dict[str, dict[str, float]]:
+    scores: dict[str, dict[str, float]] = {}
+    for category in categories:
+        path = experiment_dir / category / "metrics.json"
+        if not path.is_file():
+            continue
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        scores[category] = {
+            "image_auroc": float(payload["image_auroc"]),
+            "pixel_auroc": float(payload["pixel_auroc"]),
+        }
+    return scores
+
+
+def build_reuse_summary(
+    experiment_dir: Path,
+    baseline_dir: Path,
+    *,
+    categories: tuple[str, ...],
+    check_lock: bool = True,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """汇总复用基线 checkpoint 的推理实验。
+
+    主结果来自 ``experiment_dir/<category>/metrics.json``；基线分数与逐类差值从
+    ``baseline_dir`` 读取。``categories`` 必须是配置中预先登记的类别子集。
+    """
+    rows, status = collect_baseline(experiment_dir, categories)
+    category_list = list(categories)
+    baseline_scores = _category_scores(baseline_dir, category_list)
+    for row in rows:
+        base = baseline_scores.get(row["category"])
+        if base is None:
+            status = {
+                "status": "INCOMPLETE",
+                "reason": [f"{row['category']}: 基线缺失 metrics.json"],
+            }
+            continue
+        row["baseline_image_auroc"] = base["image_auroc"]
+        row["baseline_pixel_auroc"] = base["pixel_auroc"]
+        row["image_delta"] = row["image_auroc"] - base["image_auroc"]
+        row["pixel_delta"] = row["pixel_auroc"] - base["pixel_auroc"]
+    summary: dict[str, Any] = {
+        "experiment_id": experiment_dir.name,
+        "baseline_experiment_id": baseline_dir.name,
+        "method": "SimpleNet",
+        "variant": "reuse_baseline_checkpoint",
+        "categories_completed": len(rows),
+        "categories_planned": category_list,
+        "status": status["status"],
+        "raw_maps_retained": any((experiment_dir / category / "maps").is_dir() for category in category_list),
+        "raw_maps_archive": None,
+        "baseline": {"image_auroc": None, "pixel_auroc": None, "macro": None},
+    }
+    if status["status"] == "COMPLETED" and rows:
+        image_macro = _subset_mean(rows, "image_auroc")
+        pixel_macro = _subset_mean(rows, "pixel_auroc")
+        summary["subset_macro"] = {
+            "categories": category_list,
+            "image_auroc": image_macro,
+            "pixel_auroc": pixel_macro,
+            "image_auroc_4dp": _fmt(image_macro),
+            "pixel_auroc_4dp": _fmt(pixel_macro),
+        }
+        baseline_rows = [row for row in rows if "baseline_image_auroc" in row]
+        if baseline_rows:
+            summary["subset_macro"]["baseline_image_auroc"] = _subset_mean(
+                baseline_rows, "baseline_image_auroc"
+            )
+            summary["subset_macro"]["baseline_pixel_auroc"] = _subset_mean(
+                baseline_rows, "baseline_pixel_auroc"
+            )
+            summary["subset_macro"]["image_delta"] = _subset_mean(baseline_rows, "image_delta")
+            summary["subset_macro"]["pixel_delta"] = _subset_mean(baseline_rows, "pixel_delta")
+    else:
+        summary["reason"] = status["reason"]
+    summary["ablations"] = []
+    summary["lock_check_error"] = reuse_failure_reason(experiment_dir, baseline_dir, check_lock=check_lock)
+    return summary, rows
+
+
+def reuse_failure_reason(
+    experiment_dir: Path, baseline_dir: Path, *, check_lock: bool
+) -> str | None:
+    """复用基线实验的锁定校验：本实验有锁定文件，基线清单可由基线锁定文件验证。"""
+    if not check_lock:
+        return None
+    lock_path = experiment_dir / "experiment_lock.json"
+    if not lock_path.is_file():
+        return f"缺少 {lock_path}；拒绝正式汇总"
+    baseline_lock = baseline_dir / "experiment_lock.json"
+    baseline_manifest = baseline_dir / "checkpoint_manifest.json"
+    if not baseline_lock.is_file():
+        return f"缺少基线锁定文件 {baseline_lock}"
+    if not baseline_manifest.is_file():
+        return f"缺少基线 checkpoint 清单 {baseline_manifest}"
+    manifest = json.loads(baseline_manifest.read_text(encoding="utf-8"))
+    if manifest.get("lock_sha256") != sha256_file(baseline_lock):
+        return "基线 checkpoint 清单不是由基线锁定文件生成"
+    return None
+
+
+def reuse_results_markdown(rows: list[dict[str, Any]], summary: dict[str, Any]) -> str:
+    categories = ", ".join(summary.get("subset_macro", {}).get("categories", summary.get("categories_planned", []))) or "—"
+    if summary.get("status") == "COMPLETED" and "subset_macro" in summary:
+        sub = summary["subset_macro"]
+        baseline_note = (
+            f"- 基线子集均值：Image {_fmt(sub['baseline_image_auroc'])} / "
+            f"Pixel {_fmt(sub['baseline_pixel_auroc'])}；"
+            f"子集差值 ΔImage {_fmt_signed(sub['image_delta'])} / "
+            f"ΔPixel {_fmt_signed(sub['pixel_delta'])}"
+            if "baseline_image_auroc" in sub
+            else "- 基线子集均值：缺失"
+        )
+    else:
+        baseline_note = "- 子集尚未完成，未计算子集均值。"
+    lines = [
+        "# SimpleNet 复用基线 checkpoint 的推理实验",
+        "",
+        f"- 实验：`{summary['experiment_id']}`（复用 `{summary['baseline_experiment_id']}` 的 checkpoint）",
+        f"- 类别子集：{categories}",
+        f"- 状态：**{summary['status']}**（完成 {summary['categories_completed']} 类）",
+        baseline_note,
+        "- 说明：子集均值只与基线同一子集比较，不与 15 类宏平均直接比较；差值为未舍入值相减。",
+        "",
+        "| Category | Baseline Image | Image AUROC | ΔImage | Baseline Pixel | Pixel AUROC | ΔPixel |",
+        "|---|---:|---:|---:|---:|---:|---:|",
+    ]
+    for row in rows:
+        lines.append(
+            f"| {row['category']} | {_fmt(row.get('baseline_image_auroc', float('nan')))} "
+            f"| {_fmt(row['image_auroc'])} | {_fmt_signed(row.get('image_delta', float('nan')))} "
+            f"| {_fmt(row.get('baseline_pixel_auroc', float('nan')))} "
+            f"| {_fmt(row['pixel_auroc'])} | {_fmt_signed(row.get('pixel_delta', float('nan')))} |"
+        )
+    if "subset_macro" in summary:
+        sub = summary["subset_macro"]
+        lines.append(
+            f"| **Subset mean ({len(sub['categories'])})** | — | **{sub['image_auroc_4dp']}** "
+            f"| {_fmt_signed(sub.get('image_delta', float('nan')))} | — "
+            f"| **{sub['pixel_auroc_4dp']}** | {_fmt_signed(sub.get('pixel_delta', float('nan')))} |"
+        )
+    lines.append("")
+    return "\n".join(lines)
+
+
+def _fmt_signed(value: float) -> str:
+    return "—" if value != value else f"{value:+.4f}"
+
+
+def _planned_categories(experiment_dir: Path) -> tuple[str, ...]:
+    """从锁定文件中读取 baseline.categories，避免把计划子集写死在汇总脚本里。"""
+    lock_path = experiment_dir / "experiment_lock.json"
+    if not lock_path.is_file():
+        raise FileNotFoundError(f"缺少锁定文件 {lock_path}；无法确定复用实验的类别子集")
+    lock = json.loads(lock_path.read_text(encoding="utf-8"))
+    baseline = lock.get("baseline")
+    if not isinstance(baseline, dict) or not baseline.get("categories"):
+        raise ValueError(f"{lock_path} 缺少 baseline.categories；该实验不是复用基线实验")
+    return tuple(baseline["categories"])
 
 
 def failure_reason(experiment_dir: Path, *, check_lock: bool) -> str | None:
@@ -241,13 +417,21 @@ def main(argv: list[str] | None = None) -> int:
     if not experiment_dir.is_dir():
         print(f"错误：实验目录不存在 {experiment_dir}", file=sys.stderr)
         return 2
-    summary, rows = build_summary(experiment_dir, check_lock=not args.no_lock_check)
+    if args.baseline_id is not None:
+        categories = _planned_categories(experiment_dir)
+        summary, rows = build_reuse_summary(
+            experiment_dir,
+            Path(args.runs_dir) / args.baseline_id,
+            categories=categories,
+            check_lock=not args.no_lock_check,
+        )
+    else:
+        summary, rows = build_summary(experiment_dir, check_lock=not args.no_lock_check)
     if summary["lock_check_error"]:
         print(f"锁定校验失败：{summary['lock_check_error']}", file=sys.stderr)
         return 2
     write_results_csv(experiment_dir / "results.csv", rows, summary)
     write_json(experiment_dir / "summary.json", summary)
-    (experiment_dir / "results.md").write_text(results_markdown(rows, summary), encoding="utf-8")
     if summary["status"] == "COMPLETED":
         print(
             f"主结果宏平均：Image {summary['baseline']['image_auroc_4dp']} "
@@ -256,6 +440,14 @@ def main(argv: list[str] | None = None) -> int:
         )
     else:
         print(f"主结果 INCOMPLETE：完成 {summary['categories_completed']}/15 类", file=sys.stderr)
+    if args.baseline_id is not None:
+        (experiment_dir / "results.md").write_text(
+            reuse_results_markdown(rows, summary), encoding="utf-8"
+        )
+    else:
+        (experiment_dir / "results.md").write_text(
+            results_markdown(rows, summary), encoding="utf-8"
+        )
     return 0
 
 

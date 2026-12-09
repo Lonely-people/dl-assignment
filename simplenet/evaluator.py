@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import csv
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 import numpy as np
 import torch
@@ -23,6 +23,27 @@ from .anomaly_map import restore_and_score, upsample_anomaly_map
 from .config import Config
 from .locking import verify_checkpoint_identity
 from .model import BackboneExtractor, SimpleNet, backbone_from_checkpoint, build_simplenet
+from .tta import TTASpec, predict_with_tta
+
+# 原始 TTA 默认参数，用于"基线未启用 TTA 但消融覆盖了参数"的情形。
+_TTA_DEFAULTS: dict[str, Any] = {
+    "enabled": True,
+    "alpha": 0.5,
+    "penalty": 0.5,
+    "brightness_factors": [0.95, 1.05],
+    "horizontal_flip": False,
+    "vertical_flip": False,
+}
+
+
+def _merge_tta_config(
+    base: Mapping[str, Any] | None, override: Mapping[str, Any]
+) -> dict[str, Any]:
+    """把消融条目的 TTA 覆盖合并到基线 TTA 配置上并强制启用。"""
+    merged = dict(_TTA_DEFAULTS if base is None else dict(base))
+    merged.update(dict(override))
+    merged["enabled"] = True
+    return merged
 
 
 def build_simplenet_from_checkpoint(
@@ -72,6 +93,7 @@ def predict_category(
     gaussian_sigma: float,
     map_dir: Path | None,
     batch_size: int,
+    tta_spec: TTASpec | None = None,
 ) -> CategoryPrediction:
     loader = DataLoader(
         dataset,
@@ -84,7 +106,11 @@ def predict_category(
     prediction = CategoryPrediction(category=dataset.category)
     for images, metadata in loader:
         images = images.to(device)
-        patch_scores = model.predict_patch_scores(images)
+        # TTA 只作用于原始 patch 级分数图；上采样、平滑与图像级池化保持原流程。
+        if tta_spec is None:
+            patch_scores = model.predict_patch_scores(images)
+        else:
+            patch_scores = predict_with_tta(model.predict_patch_scores, images, tta_spec)
         upsampled = upsample_anomaly_map(
             patch_scores, config.image_size, gaussian_sigma=gaussian_sigma
         )
@@ -131,6 +157,10 @@ def evaluate_category(
     subprocess_timeout: float | None = None,
     backbone: BackboneExtractor | None = None,
     ablation_config_sha256: str | None = None,
+    tta_spec: TTASpec | None = None,
+    tta_override: Mapping[str, Any] | None = None,
+    checkpoint_experiment_id: str | None = None,
+    checkpoint_training_config_sha256: str | None = None,
 ) -> dict[str, Any]:
     run_path = Path(run_dir)
     try:
@@ -141,10 +171,22 @@ def evaluate_category(
         raise EvaluationError(f"无法导入课程 metrics.py：{exc}") from exc
 
     checkpoint = load_checkpoint(checkpoint_path, require_completed=require_completed)
-    verify_checkpoint_identity(checkpoint, config, category)
+    verify_checkpoint_identity(
+        checkpoint,
+        config,
+        category,
+        experiment_id=checkpoint_experiment_id,
+        training_config_sha256=checkpoint_training_config_sha256,
+    )
     torch_device = resolve_device(device)
     eval_config = config.eval
     use_sigma = float(eval_config["gaussian_sigma"] if gaussian_sigma is None else gaussian_sigma)
+    if tta_spec is None and tta_override is not None:
+        tta_spec = TTASpec.from_config(_merge_tta_config(config.tta, tta_override))
+    elif tta_spec is not None and tta_override is not None:
+        raise EvaluationError("tta_spec 与 tta_override 不能同时指定")
+    elif tta_spec is None and config.tta is not None:
+        tta_spec = TTASpec.from_config(config.tta)
 
     model = build_simplenet_from_checkpoint(
         checkpoint, config, category, torch_device, backbone=backbone
@@ -164,6 +206,7 @@ def evaluate_category(
         gaussian_sigma=use_sigma,
         map_dir=map_dir,
         batch_size=int(eval_config["batch_size"]),
+        tta_spec=tta_spec,
     )
     inference_seconds = timer.stop("inference")
 
@@ -188,7 +231,9 @@ def evaluate_category(
         "n_test_good": counts["test_good"],
         "n_test_anomaly": counts["test_anomaly"],
         "checkpoint_sha256": sha256_file(checkpoint_path),
-        "training_config_sha256": checkpoint.get("training_config_sha256"),
+        "training_config_sha256": config.training_config_sha256,
+        "checkpoint_training_config_sha256": checkpoint.get("training_config_sha256"),
+        "checkpoint_experiment_id": checkpoint.get("experiment_id"),
         "ablation_config_sha256": ablation_config_sha256,
         "status": "COMPLETED",
         "seed": config.seed,
@@ -197,6 +242,7 @@ def evaluate_category(
         "layers": list(config.layers),
         "noise_std": config.model["noise_std"],
         "gaussian_sigma": use_sigma,
+        "tta": tta_spec.as_config() if tta_spec is not None else {"enabled": False},
         "inference_seconds": inference_seconds,
         "metrics_seconds": metrics_seconds,
         "cuda_memory": cuda_memory_stats(torch_device),

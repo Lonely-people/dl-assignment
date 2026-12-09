@@ -13,6 +13,7 @@ CONFIG_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet.yaml"
 CONFIG_384_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_384.yaml"
 CONFIG_LN_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_layernorm.yaml"
 CONFIG_LN_384_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_layernorm_384.yaml"
+CONFIG_TTA_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_tta.yaml"
 
 
 def _raw() -> dict:
@@ -139,3 +140,98 @@ def test_layernorm_configs_are_valid_and_distinct() -> None:
     assert ln_384_cfg.image_size == (384, 384)
     assert ln_384_cfg.training_config_sha256 == res384_cfg.training_config_sha256
     assert ln_cfg.training_config_sha256 != ln_384_cfg.training_config_sha256
+
+
+def test_tta_config_reuses_baseline_training_hash() -> None:
+    base_cfg = load_config(str(CONFIG_PATH))
+    tta_cfg = load_config(str(CONFIG_TTA_PATH))
+    # 仅推理实验：训练配置必须与已锁定的 simplenet_base 一致
+    assert tta_cfg.training_config_sha256 == base_cfg.training_config_sha256
+    assert tta_cfg.name == "simplenet_tta"
+    assert tta_cfg.baseline == {
+        "experiment_id": "simplenet_base",
+        "categories": ["bottle", "carpet", "screw"],
+    }
+    assert tta_cfg.tta is not None
+    assert tta_cfg.tta["alpha"] == pytest.approx(0.5)
+    assert tta_cfg.tta["penalty"] == pytest.approx(0.5)
+    assert tta_cfg.tta["brightness_factors"] == [0.95, 1.05]
+    assert [entry["name"] for entry in tta_cfg.ablations] == [
+        "tta_mean",
+        "tta_std",
+        "tta_residual",
+    ]
+    assert all(entry["categories"] == tta_cfg.baseline["categories"] for entry in tta_cfg.ablations)
+
+
+def test_tta_changes_eval_and_ablation_hashes_not_training_hash() -> None:
+    base_cfg = load_config(str(CONFIG_PATH))
+    tta_cfg = load_config(str(CONFIG_TTA_PATH))
+    assert "tta" not in base_cfg.eval
+    assert tta_cfg.eval["tta"]["enabled"] is True
+    # 未声明 baseline 的既有配置，消融哈希不因新字段改变
+    assert base_cfg.ablation_config_sha256("gaussian_smoothing") == validate_config(_raw()).ablation_config_sha256(
+        "gaussian_smoothing"
+    )
+    hashes = {entry["name"]: tta_cfg.ablation_config_sha256(entry["name"]) for entry in tta_cfg.ablations}
+    assert len(set(hashes.values())) == 3
+
+
+def test_tta_validation_rejects_bad_values() -> None:
+    raw = yaml.safe_load(CONFIG_TTA_PATH.read_text(encoding="utf-8"))
+
+    bad = yaml.safe_load(yaml.safe_dump(raw))
+    bad["eval"]["tta"]["alpha"] = 1.5
+    with pytest.raises(ConfigError, match="alpha"):
+        validate_config(bad)
+
+    bad = yaml.safe_load(yaml.safe_dump(raw))
+    bad["eval"]["tta"]["enabled"] = False
+    with pytest.raises(ConfigError, match="不允许设置其他字段"):
+        validate_config(bad)
+
+    bad = yaml.safe_load(yaml.safe_dump(raw))
+    del bad["eval"]["tta"]["enabled"]
+    with pytest.raises(ConfigError, match="enabled"):
+        validate_config(bad)
+
+    bad = yaml.safe_load(yaml.safe_dump(raw))
+    bad["eval"]["tta"]["unknown"] = 1
+    with pytest.raises(ConfigError, match="未知字段"):
+        validate_config(bad)
+
+    bad = yaml.safe_load(yaml.safe_dump(raw))
+    bad["eval"]["tta"]["brightness_factors"] = []
+    with pytest.raises(ConfigError, match="brightness_factors"):
+        validate_config(bad)
+
+
+def test_tta_ablation_requires_baseline_and_matching_categories() -> None:
+    raw = yaml.safe_load(CONFIG_TTA_PATH.read_text(encoding="utf-8"))
+
+    bad = yaml.safe_load(yaml.safe_dump(raw))
+    del bad["baseline"]
+    with pytest.raises(ConfigError, match="baseline"):
+        validate_config(bad)
+
+    bad = yaml.safe_load(yaml.safe_dump(raw))
+    bad["baseline"]["experiment_id"] = "simplenet_tta"
+    with pytest.raises(ConfigError, match="不能等于本实验名"):
+        validate_config(bad)
+
+    bad = yaml.safe_load(yaml.safe_dump(raw))
+    bad["ablation"][0]["categories"] = ["bottle"]
+    with pytest.raises(ConfigError, match="baseline.categories"):
+        validate_config(bad)
+
+    bad = yaml.safe_load(yaml.safe_dump(raw))
+    bad["baseline"]["categories"] = ["bottle", "grid"]
+    with pytest.raises(ConfigError, match="未知类别|baseline.categories"):
+        validate_config(bad)
+
+
+def test_tta_ablation_override_must_enable_tta() -> None:
+    raw = yaml.safe_load(CONFIG_TTA_PATH.read_text(encoding="utf-8"))
+    raw["ablation"][0]["tta"]["enabled"] = False
+    with pytest.raises(ConfigError, match="enabled"):
+        validate_config(raw)

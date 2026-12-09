@@ -3,9 +3,11 @@
 遵循与 STFPM 相同的可复现性与防泄漏约定：
 - 未知字段、已移除或非法字段一律报错，不静默忽略。
 - ``training_config_sha256`` 仅覆盖影响训练结果的字段（seed、data、model、train），
-  不受 ``eval`` 与 ``ablation`` 影响。
-- ``ablation_config_sha256`` 覆盖 ``eval`` 推理规则与消融条目定义，保证同一
-  基线 checkpoint 下的推理消融可独立追溯。
+  不受 ``eval``、``ablation`` 与 ``baseline`` 影响。
+- ``ablation_config_sha256`` 覆盖 ``eval`` 推理规则（含可选的 ``eval.tta``）与消融
+  条目定义，保证同一基线 checkpoint 下的推理消融可独立追溯。
+- 可选的 ``baseline`` 段声明本实验复用哪个已锁定实验的 checkpoint；它不参与训练
+  哈希，但会写入锁定文件并参与锁定校验。
 """
 
 from __future__ import annotations
@@ -70,13 +72,25 @@ _EVAL_KEYS = {
     "gaussian_sigma",
     "image_score",
     "save_raw_maps",
+    "tta",
 }
 _ABLATION_KEYS = {
     "name",
     "categories",
     "gaussian_sigma",
     "reuse_baseline_checkpoint",
+    "tta",
 }
+_BASELINE_KEYS = {"experiment_id", "categories"}
+_TTA_KEYS = {
+    "enabled",
+    "alpha",
+    "penalty",
+    "brightness_factors",
+    "horizontal_flip",
+    "vertical_flip",
+}
+_TTA_OPTIONAL_KEYS = {"alpha", "penalty", "brightness_factors", "horizontal_flip", "vertical_flip"}
 
 _BACKBONES = ("wide_resnet50_2", "resnet50", "resnet18")
 
@@ -291,6 +305,86 @@ def _validate_train(section: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _validate_tta(value: Any, where: str) -> dict[str, Any] | None:
+    """校验 TTA 配置段（``eval.tta`` 与消融条目中的 ``tta`` 使用同一 schema）。
+
+    ``enabled`` 必须显式声明；禁用时不允许附带其他字段。返回规范化字典，
+    未声明该段时返回 ``None``。
+    """
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ConfigError(f"{where} 必须是映射，收到 {type(value).__name__}")
+    unknown = set(value) - _TTA_KEYS
+    if unknown:
+        raise ConfigError(f"{where} 存在未知字段：{sorted(unknown)}")
+    if "enabled" not in value:
+        raise ConfigError(f"{where} 缺少字段：['enabled']")
+    if not isinstance(value["enabled"], bool):
+        raise ConfigError(f"{where}.enabled 必须是布尔值")
+    if not value["enabled"]:
+        extras = set(value) - {"enabled"}
+        if extras:
+            raise ConfigError(f"{where}.enabled 为 false 时不允许设置其他字段：{sorted(extras)}")
+        return {"enabled": False}
+    alpha = value.get("alpha", 0.5)
+    penalty = value.get("penalty", 0.5)
+    if not _is_number(alpha) or not 0.0 <= float(alpha) <= 1.0:
+        raise ConfigError(f"{where}.alpha 必须在 [0,1] 内，收到 {alpha!r}")
+    if not _is_number(penalty) or float(penalty) < 0.0:
+        raise ConfigError(f"{where}.penalty 必须是非负数，收到 {penalty!r}")
+    factors = value.get("brightness_factors", [0.95, 1.05])
+    if (
+        not isinstance(factors, list)
+        or not factors
+        or not all(_is_number(item) and float(item) > 0.0 for item in factors)
+    ):
+        raise ConfigError(f"{where}.brightness_factors 必须是非空正数列表，收到 {factors!r}")
+    for flag in ("horizontal_flip", "vertical_flip"):
+        if not isinstance(value.get(flag, False), bool):
+            raise ConfigError(f"{where}.{flag} 必须是布尔值")
+    return {
+        "enabled": True,
+        "alpha": float(alpha),
+        "penalty": float(penalty),
+        "brightness_factors": [float(item) for item in factors],
+        "horizontal_flip": bool(value.get("horizontal_flip", False)),
+        "vertical_flip": bool(value.get("vertical_flip", False)),
+    }
+
+
+def _validate_baseline(raw: Any) -> dict[str, Any] | None:
+    """校验可选的 ``baseline`` 段：声明复用哪个已锁定实验的 checkpoint。"""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ConfigError("`baseline` 段必须是映射。")
+    unknown = set(raw) - _BASELINE_KEYS
+    if unknown:
+        raise ConfigError(f"`baseline` 段存在未知字段：{sorted(unknown)}")
+    missing = _BASELINE_KEYS - set(raw)
+    if missing:
+        raise ConfigError(f"`baseline` 段缺少字段：{sorted(missing)}")
+    experiment_id = raw["experiment_id"]
+    if (
+        not isinstance(experiment_id, str)
+        or not experiment_id
+        or not all(c.isalnum() or c in "_-." for c in experiment_id)
+    ):
+        raise ConfigError(
+            f"baseline.experiment_id 只能含字母、数字、`_`、`-`、`.`，收到 {experiment_id!r}"
+        )
+    categories = raw["categories"]
+    if not isinstance(categories, list) or not categories:
+        raise ConfigError(f"baseline.categories 必须是非空类别列表，收到 {categories!r}")
+    if len(set(categories)) != len(categories):
+        raise ConfigError(f"baseline.categories 存在重复：{categories!r}")
+    unknown_categories = set(categories) - set(CATEGORIES)
+    if unknown_categories:
+        raise ConfigError(f"baseline.categories 含未知类别 {sorted(unknown_categories)}")
+    return {"experiment_id": experiment_id, "categories": list(categories)}
+
+
 def _validate_eval(section: dict[str, Any]) -> dict[str, Any]:
     batch_size = section["batch_size"]
     if not _is_int(batch_size) or batch_size <= 0:
@@ -304,7 +398,8 @@ def _validate_eval(section: dict[str, Any]) -> dict[str, Any]:
     _require_choice(section["image_score"], ("max_after_restore",), "eval.image_score")
     if not isinstance(section["save_raw_maps"], bool):
         raise ConfigError("eval.save_raw_maps 必须是布尔值。")
-    return {
+    tta = _validate_tta(section.get("tta"), "eval.tta")
+    validated: dict[str, Any] = {
         "batch_size": batch_size,
         "amp": section["amp"],
         "interpolation": section["interpolation"],
@@ -313,6 +408,10 @@ def _validate_eval(section: dict[str, Any]) -> dict[str, Any]:
         "image_score": section["image_score"],
         "save_raw_maps": section["save_raw_maps"],
     }
+    # 仅实际启用时写入哈希：既有无 TTA 配置的 eval 与消融哈希保持不变。
+    if tta is not None and tta["enabled"]:
+        validated["tta"] = tta
+    return validated
 
 
 def _validate_ablation_entry(entry: Any, index: int) -> dict[str, Any]:
@@ -340,12 +439,20 @@ def _validate_ablation_entry(entry: Any, index: int) -> dict[str, Any]:
     reuse = entry.get("reuse_baseline_checkpoint", True)
     if reuse is not True:
         raise ConfigError(f"{where}.reuse_baseline_checkpoint 必须为 true（本项目推理消融不重训）。")
-    return {
+    tta_override = _validate_tta(entry.get("tta"), f"{where}.tta")
+    validated: dict[str, Any] = {
         "name": name,
         "categories": list(categories),
         "gaussian_sigma": gaussian_sigma,
         "reuse_baseline_checkpoint": True,
     }
+    if tta_override is not None:
+        if not tta_override["enabled"]:
+            raise ConfigError(
+                f"{where}.tta 不能写 enabled: false；消融只能开启 TTA，关闭应直接省略该段"
+            )
+        validated["tta"] = tta_override
+    return validated
 
 
 def _validate_ablations(raw: Any) -> list[dict[str, Any]]:
@@ -399,6 +506,17 @@ class Config:
         return tuple(_thaw(entry) for entry in self._payload["ablations"])
 
     @property
+    def baseline(self) -> dict[str, Any] | None:
+        if "baseline" not in self._payload:
+            return None
+        return _thaw(self._payload["baseline"])
+
+    @property
+    def tta(self) -> dict[str, Any] | None:
+        """返回启用时的完整 TTA 参数；未启用时为 ``None``。"""
+        return self.eval.get("tta")
+
+    @property
     def name(self) -> str:
         return self.experiment["name"]
 
@@ -426,12 +544,17 @@ class Config:
         raise ConfigError(f"未登记的消融：{name!r}；已登记 {[a['name'] for a in self.ablations]}")
 
     def ablation_config_sha256(self, ablation_name: str) -> str:
-        return _sha256(_canonical({"eval": self.eval, "ablation": self.ablation(ablation_name)}))
+        payload: dict[str, Any] = {"eval": self.eval, "ablation": self.ablation(ablation_name)}
+        # 复用基线 checkpoint 时，基线身份也是消融定义的一部分；未声明 baseline
+        # 的既有配置哈希保持不变。
+        if self.baseline is not None:
+            payload["baseline"] = self.baseline
+        return _sha256(_canonical(payload))
 
     def effective(self) -> dict[str, Any]:
         lr = self.train["learning_rate"]
         disc_lr = lr * self.train["discriminator_lr_mult"]
-        return {
+        payload: dict[str, Any] = {
             "experiment": self.experiment,
             "data": self.data,
             "model": self.model,
@@ -463,12 +586,16 @@ class Config:
                 },
             },
         }
+        # 仅有声明时才写入 baseline，保持既有配置的 effective 输出不变。
+        if self.baseline is not None:
+            payload["baseline"] = self.baseline
+        return payload
 
 
 def validate_config(raw: Mapping[str, Any]) -> Config:
     if not isinstance(raw, Mapping):
         raise ConfigError("配置根节点必须是映射。")
-    allowed_top = {"experiment", "data", "model", "train", "eval", "ablation"}
+    allowed_top = {"experiment", "data", "model", "train", "eval", "ablation", "baseline"}
     unknown = set(raw) - allowed_top
     if unknown:
         raise ConfigError(f"配置顶层存在未知段：{sorted(unknown)}")
@@ -476,27 +603,50 @@ def validate_config(raw: Mapping[str, Any]) -> Config:
     data = _validate_data(_require_section(raw, "data", _DATA_KEYS))
     model = _validate_model(_require_section(raw, "model", _MODEL_KEYS, optional=_OPTIONAL_MODEL_KEYS))
     train = _validate_train(_require_section(raw, "train", _TRAIN_KEYS))
-    eval_section = _validate_eval(_require_section(raw, "eval", _EVAL_KEYS))
+    eval_section = _validate_eval(
+        _require_section(raw, "eval", _EVAL_KEYS, optional={"tta"})
+    )
     ablations = _validate_ablations(raw.get("ablation"))
+    baseline = _validate_baseline(raw.get("baseline"))
+    tta_ablations = [entry for entry in ablations if "tta" in entry]
+    if tta_ablations and baseline is None:
+        raise ConfigError(
+            "消融条目声明了 tta 覆盖，但缺少 `baseline` 段；"
+            "TTA 必须复用已锁定实验的 checkpoint，才能与同类别基线结果公平比较"
+        )
+    if baseline is not None:
+        if baseline["experiment_id"] == experiment["name"]:
+            raise ConfigError(
+                f"baseline.experiment_id 不能等于本实验名 {experiment['name']!r}；"
+                "复用基线时必须使用独立 experiment-id，避免覆盖已锁定产物"
+            )
+        expected_categories = baseline["categories"]
+        for entry in ablations:
+            if entry["categories"] != expected_categories:
+                raise ConfigError(
+                    f"消融 {entry['name']!r} 的 categories 必须与 baseline.categories 一致，"
+                    "以保证同一 checkpoint 集合上的公平比较"
+                )
     training_hash = _sha256(
         _canonical({"seed": experiment["seed"], "data": data, "model": model, "train": train})
     )
+    payload: dict[str, Any] = {
+        "experiment": experiment,
+        "data": data,
+        "model": model,
+        "train": train,
+        "eval": eval_section,
+        "ablations": ablations,
+    }
+    if baseline is not None:
+        payload["baseline"] = baseline
     return Config(
-        _payload=_freeze(
-            {
-                "experiment": experiment,
-                "data": data,
-                "model": model,
-                "train": train,
-                "eval": eval_section,
-                "ablations": ablations,
-            }
-        ),
+        _payload=_freeze(payload),
         training_config_sha256=training_hash,
     )
 
 
-_ALLOWED_OVERRIDE_ROOTS = {"experiment", "data", "model", "train", "eval", "ablation"}
+_ALLOWED_OVERRIDE_ROOTS = {"experiment", "data", "model", "train", "eval", "ablation", "baseline"}
 
 
 def _parse_override(override: str) -> tuple[list[str], Any]:

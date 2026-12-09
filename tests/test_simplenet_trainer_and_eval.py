@@ -161,3 +161,50 @@ def test_evaluate_category_end_to_end_and_rejects_random_backbone(tmp_path: Path
     assert len(saved_npy) == 2
     assert np.load(saved_npy[0]).shape == (24, 40) or np.load(saved_npy[1]).shape == (24, 40)
     assert np.load(saved_npy[0]).dtype == np.float32
+
+
+def test_tta_alpha_one_matches_original_scores(tmp_path: Path) -> None:
+    """alpha=1 时融合结果逐位等于原始推理（残差项的异常证据权重为 0）。"""
+    import json
+
+    from simplenet.tta import TTASpec
+
+    root = _build_data_root(tmp_path, n_train=4)
+    config, _ = _config_file(tmp_path, epochs=1)
+    run_dir = tmp_path / "runs" / "simplenet_test" / CATEGORY
+    train_category(config, root, CATEGORY, run_dir, device="cpu")
+    ckpt_path = run_dir / "checkpoints" / "last.pt"
+    ckpt = torch.load(ckpt_path, weights_only=False)
+    ckpt["backbone"]["source"] = "torchvision/resnet18/ResNet18_Weights.IMAGENET1K_V1"
+    torch.save(ckpt, ckpt_path)
+    backbone = BackboneExtractor.random_for_test("resnet18")
+
+    base = evaluate_category(
+        config, root, CATEGORY, ckpt_path, run_dir, device="cpu", backbone=backbone
+    )
+    base_scores = [
+        line.split(",")[4]
+        for line in (run_dir / "prediction_index.csv").read_text().splitlines()[1:]
+    ]
+
+    tta_run = tmp_path / "runs" / "simplenet_test" / f"{CATEGORY}_tta"
+    tta_run.mkdir(parents=True)
+    alpha_one = evaluate_category(
+        config,
+        root,
+        CATEGORY,
+        ckpt_path,
+        tta_run,
+        device="cpu",
+        backbone=backbone,
+        tta_spec=TTASpec(alpha=1.0, penalty=0.5),
+    )
+    tta_scores = [
+        line.split(",")[4]
+        for line in (tta_run / "prediction_index.csv").read_text().splitlines()[1:]
+    ]
+    assert alpha_one["tta"]["enabled"] is True
+    assert tta_scores == base_scores
+    assert json.loads((tta_run / "metrics.json").read_text())["image_auroc"] == pytest.approx(
+        base["image_auroc"]
+    )

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from simplenet.config import ConfigError, dump_resolved, load_config
 from simplenet.locking import (
     LockError,
     seal_checkpoints,
+    verify_baseline_experiment,
     verify_checkpoint_manifest,
     verify_lock,
     write_lock,
@@ -60,11 +62,13 @@ def stage_plan(config, experiment_dir: Path) -> int:
         "batch_size": config.train["batch_size"],
         "checkpoint_rule": config.train["checkpoint_rule"],
         "eval_rule": config.eval,
+        "baseline": config.baseline,
         "ablations": [
             {
                 "name": entry["name"],
                 "categories": entry["categories"],
                 "gaussian_sigma": entry["gaussian_sigma"],
+                "tta": entry.get("tta"),
                 "ablation_config_sha256": config.ablation_config_sha256(entry["name"]),
             }
             for entry in config.ablations
@@ -80,6 +84,13 @@ def stage_lock(config, experiment_dir: Path, *, confirmed: bool) -> int:
     if not confirmed:
         print("错误：lock 阶段需要 --confirm-plan（学生已确认计划）。", file=sys.stderr)
         return 2
+    # 复用基线实验时先只读校验基线，避免生成一个指向不完整基线的锁定文件。
+    if config.baseline is not None:
+        try:
+            verify_baseline_experiment(config, REPO_ROOT, experiment_dir)
+        except LockError as exc:
+            print(f"baseline 校验失败：{exc}", file=sys.stderr)
+            return 1
     try:
         path = write_lock(config, REPO_ROOT, experiment_dir)
     except LockError as exc:
@@ -141,23 +152,44 @@ def _evaluate_locked(config, data_root: str, experiment_dir: Path, device) -> in
     except LockError as exc:
         print(f"锁定校验失败：{exc}", file=sys.stderr)
         return 2
+    # 复用基线实验（仅推理变体）：checkpoint 与前置指标都来自 baseline 实验。
+    if config.baseline is not None:
+        source_dir = experiment_dir.parent / config.baseline["experiment_id"]
+        source_label = config.baseline["experiment_id"]
+        baseline_lock = json.loads(
+            (source_dir / "experiment_lock.json").read_text(encoding="utf-8")
+        )
+        source_training = baseline_lock["training_config_sha256"]
+        evaluate_categories = list(config.baseline["categories"])
+    else:
+        source_dir = experiment_dir
+        source_label = config.name
+        source_training = config.training_config_sha256
+        evaluate_categories = list(CATEGORIES)
     exit_code = 0
-    for category in CATEGORIES:
+    for category in evaluate_categories:
         run_dir = experiment_dir / category
-        checkpoint = run_dir / "checkpoints" / "last.pt"
+        checkpoint = source_dir / category / "checkpoints" / "last.pt"
         if not checkpoint.exists():
             print(f"跳过 {category}：缺少 checkpoint", file=sys.stderr)
             exit_code = 1
             continue
         try:
-            verify_checkpoint_manifest(experiment_dir, category)
+            verify_checkpoint_manifest(source_dir, category)
         except LockError as exc:
             print(f"[{category}] 清单校验失败：{exc}", file=sys.stderr)
             exit_code = 1
             continue
         try:
             metrics = evaluate_category(
-                config, data_root, category, checkpoint, run_dir, device=device
+                config,
+                data_root,
+                category,
+                checkpoint,
+                run_dir,
+                device=device,
+                checkpoint_experiment_id=source_label,
+                checkpoint_training_config_sha256=source_training,
             )
         except (EvaluationError, RuntimeError) as exc:
             print(f"[{category}] 评测失败：{exc}", file=sys.stderr)
@@ -177,18 +209,33 @@ def _run_ablations(config, data_root: str, experiment_dir: Path, device) -> int:
     except LockError as exc:
         print(f"锁定校验失败：{exc}", file=sys.stderr)
         return 2
-    manifest_path = experiment_dir / "checkpoint_manifest.json"
+    # 消融复用的 checkpoint 来源：默认本实验自身，声明 baseline 时用已锁定基线实验。
+    if config.baseline is not None:
+        source_dir = experiment_dir.parent / config.baseline["experiment_id"]
+        source_label = config.baseline["experiment_id"]
+        baseline_lock = json.loads(
+            (source_dir / "experiment_lock.json").read_text(encoding="utf-8")
+        )
+        source_training = baseline_lock["training_config_sha256"]
+    else:
+        source_dir = experiment_dir
+        source_label = config.name
+        source_training = config.training_config_sha256
+    manifest_path = source_dir / "checkpoint_manifest.json"
     if not manifest_path.exists():
-        print("错误：消融复用基线 checkpoint，先运行 seal-checkpoints。", file=sys.stderr)
+        print(
+            f"错误：消融复用 {source_label} 的 checkpoint，但缺少 {manifest_path}；先运行 seal-checkpoints。",
+            file=sys.stderr,
+        )
         return 2
     exit_code = 0
     for entry in config.ablations:
         name = entry["name"]
         ablation_dir = experiment_dir / "ablations" / name
         for category in entry["categories"]:
-            baseline_checkpoint = experiment_dir / category / "checkpoints" / "last.pt"
+            baseline_checkpoint = source_dir / category / "checkpoints" / "last.pt"
             try:
-                verify_checkpoint_manifest(experiment_dir, category)
+                verify_checkpoint_manifest(source_dir, category)
             except LockError as exc:
                 print(f"[{name}/{category}] 清单校验失败：{exc}", file=sys.stderr)
                 exit_code = 1
@@ -197,11 +244,13 @@ def _run_ablations(config, data_root: str, experiment_dir: Path, device) -> int:
             run_dir.mkdir(parents=True, exist_ok=True)
             record = {
                 "ablation": entry,
-                "baseline_experiment_id": config.name,
+                "baseline_experiment_id": source_label,
                 "baseline_training_config_sha256": config.training_config_sha256,
                 "ablation_config_sha256": config.ablation_config_sha256(name),
                 "baseline_checkpoint_sha256": sha256_file(baseline_checkpoint),
             }
+            if config.baseline is not None:
+                record["baseline_config_sha256"] = config.baseline
             with open(run_dir / "config.resolved.yaml", "w", encoding="utf-8") as handle:
                 yaml.safe_dump(record, handle, sort_keys=False, allow_unicode=True)
             try:
@@ -214,6 +263,9 @@ def _run_ablations(config, data_root: str, experiment_dir: Path, device) -> int:
                     device=device,
                     gaussian_sigma=entry["gaussian_sigma"],
                     ablation_config_sha256=config.ablation_config_sha256(name),
+                    tta_override=entry.get("tta"),
+                    checkpoint_experiment_id=source_label,
+                    checkpoint_training_config_sha256=source_training,
                 )
             except (EvaluationError, RuntimeError) as exc:
                 print(f"[{name}/{category}] 消融失败：{exc}", file=sys.stderr)
@@ -244,8 +296,22 @@ def main(argv: list[str] | None = None) -> int:
     if args.stage == "lock":
         return stage_lock(config, experiment_dir, confirmed=args.confirm_plan)
     if args.stage == "train":
+        if config.baseline is not None:
+            print(
+                "错误：本配置声明了 baseline（仅推理实验），不训练任何模型；"
+                "请使用 --stage evaluate / ablation。",
+                file=sys.stderr,
+            )
+            return 2
         return _train_locked(config, args.data_root, experiment_dir, args.device, args.resume)
     if args.stage == "seal-checkpoints":
+        if config.baseline is not None:
+            print(
+                "错误：仅推理实验复用基线 checkpoint，不应重新冻结清单；"
+                "基线的 checkpoint 清单已在基线实验目录中冻结。",
+                file=sys.stderr,
+            )
+            return 2
         try:
             path = seal_checkpoints(
                 experiment_dir, list(CATEGORIES), config=config, repo_root=REPO_ROOT

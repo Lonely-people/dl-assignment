@@ -1,0 +1,117 @@
+# feat/simplenet-tta 分支实验：Residual TTA Stability Scoring（仅推理端改动，不重新训练）。
+#
+# 本实验不训练任何模型：`simplenet_run_all --stage evaluate` 直接复用已锁定的
+# `simplenet_base` 实验（configs/simplenet.yaml，训练配置哈希 6a0bfdb9…）的 15 个
+# checkpoint，只改变推理端的异常评分方式。`train` 阶段对本配置直接拒绝。
+#
+# 评分定义（K 为视图数，第 0 个视图恒为原图）：
+#   mu(p)    = mean_k S_k(p)
+#   sigma(p) = sqrt(mean_k (S_k(p) - mu(p))^2)      # 总体标准差
+#   S_tta(p) = mu(p) - penalty * sigma(p)
+#   S_final(p) = alpha * S_0(p) + (1 - alpha) * S_tta(p)
+#   image_score = max_p S_final(p)（沿用原有原尺寸恢复后取最大值）
+#
+# 第一版默认 3 个视图：原图 + 亮度 ×0.95 + 亮度 ×1.05；翻转默认关闭。
+# 所有参数在真实测试集推理前锁定，锁定后不得根据测试分数调整。
+
+experiment:
+  name: simplenet_tta
+  seed: 42                     # 与基线一致；本实验无训练随机性
+
+data:
+  image_size: [320, 320]       # [H, W]，必须与基线 checkpoint 的训练分辨率一致
+  train_split: train/good
+  validation: none
+  train_augmentation: none
+  mean: [0.485, 0.456, 0.406]
+  std: [0.229, 0.224, 0.225]
+  interpolation: bilinear
+
+model:
+  backbone: wide_resnet50_2
+  backbone_weights: IMAGENET1K_V1
+  layers: [layer2, layer3]
+  patch_size: 3
+  adapter_dim: 1536
+  adapter_bias: false
+  discriminator_hidden_dim: 1024
+  noise_std: 0.015
+  mix_noise: 1
+
+train:
+  epochs: 40
+  batch_size: 16
+  drop_last: true
+  optimizer: adamw
+  learning_rate: 0.0001
+  discriminator_lr_mult: 2.0
+  weight_decay: 0.00001
+  betas: [0.9, 0.999]
+  scheduler: cosine
+  min_lr: 0.000001
+  th_plus: 0.5
+  th_minus: -0.5
+  amp: true
+  num_workers: 2
+  checkpoint_rule: last_epoch
+  save_every: 10
+
+eval:
+  batch_size: 8
+  amp: false
+  interpolation: bilinear
+  align_corners: false
+  gaussian_sigma: 0.0
+  image_score: max_after_restore
+  save_raw_maps: true
+  tta:
+    enabled: true
+    alpha: 0.5               # 原始分数保留比例
+    penalty: 0.5             # 标准差惩罚系数 lambda
+    brightness_factors: [0.95, 1.05]
+    horizontal_flip: false
+    vertical_flip: false
+
+# 复用已锁定的 simplenet_base checkpoint；不复制、不改写其产物。
+baseline:
+  experiment_id: simplenet_base
+  categories: [bottle, carpet, screw]   # 与已登记的推理消融类别一致
+
+# 预先登记的评分消融（同一批视图，只改 alpha / penalty 组合）。
+# TTA 段同时包含 enabled 与参数；消融条目只覆盖参数组合。
+ablation:
+  - name: tta_mean
+    categories: [bottle, carpet, screw]
+    gaussian_sigma: 0.0
+    tta:
+      enabled: true
+      alpha: 0.0
+      penalty: 0.0
+      brightness_factors: [0.95, 1.05]
+      horizontal_flip: false
+      vertical_flip: false
+    reuse_baseline_checkpoint: true
+
+  - name: tta_std
+    categories: [bottle, carpet, screw]
+    gaussian_sigma: 0.0
+    tta:
+      enabled: true
+      alpha: 0.0
+      penalty: 0.5
+      brightness_factors: [0.95, 1.05]
+      horizontal_flip: false
+      vertical_flip: false
+    reuse_baseline_checkpoint: true
+
+  - name: tta_residual
+    categories: [bottle, carpet, screw]
+    gaussian_sigma: 0.0
+    tta:
+      enabled: true
+      alpha: 0.5
+      penalty: 0.5
+      brightness_factors: [0.95, 1.05]
+      horizontal_flip: false
+      vertical_flip: false
+    reuse_baseline_checkpoint: true

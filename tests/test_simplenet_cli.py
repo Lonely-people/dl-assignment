@@ -176,3 +176,244 @@ def test_simplenet_summarize_macro_and_incomplete(tmp_path: Path) -> None:
     partial, _ = build_summary(exp, check_lock=True)
     assert partial["status"] == "INCOMPLETE"
     assert partial["baseline"]["image_auroc"] is None
+
+
+def _trainset_config(tmp_path: Path, name: str) -> Path:
+    """训练一个 fixture 配置（resnet18 + 随机骨干），供复用路径测试共享。"""
+    raw = yaml.safe_load((Path(__file__).parents[1] / "configs" / "simplenet.yaml").read_text())
+    raw["data"]["image_size"] = [32, 32]
+    raw["model"].update(
+        {"backbone": "resnet18", "adapter_dim": None, "discriminator_hidden_dim": 64}
+    )
+    raw["train"].update({"epochs": 1, "batch_size": 2, "num_workers": 0, "amp": False})
+    raw["eval"]["batch_size"] = 2
+    raw["experiment"]["name"] = name
+    path = tmp_path / f"{name}.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    return path
+
+
+def _seed_locked_baseline(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    experiment: str,
+    categories: list[str],
+) -> tuple[Path, Path]:
+    """在临时 runs 目录中生成一个已锁定、已冻结清单的基线实验。"""
+    import simplenet.trainer as trainer
+
+    cfg_path = _trainset_config(tmp_path, experiment)
+    root = _root(tmp_path)
+    runs = tmp_path / "runs"
+    exp = runs / experiment
+    config = load_config(str(cfg_path))
+    monkeypatch.setattr(
+        trainer,
+        "build_model_from_config",
+        lambda c: build_simplenet(
+            backbone_name=c.model["backbone"],
+            layers=c.model["layers"],
+            patch_size=c.model["patch_size"],
+            adapter_dim=c.model["adapter_dim"],
+            adapter_bias=c.model["adapter_bias"],
+            discriminator_hidden_dim=c.model["discriminator_hidden_dim"],
+            noise_std=c.model["noise_std"],
+            mix_noise=c.model["mix_noise"],
+            backbone=BackboneExtractor.random_for_test("resnet18"),
+        ),
+    )
+    for category in categories:
+        trainer.train_category(config, root, category, exp / category, device="cpu")
+        ckpt = exp / category / "checkpoints" / "last.pt"
+        payload = torch.load(ckpt, weights_only=False)
+        payload["backbone"]["source"] = "torchvision/resnet18/ResNet18_Weights.IMAGENET1K_V1"
+        torch.save(payload, ckpt)
+    repo = Path(__file__).parents[1]
+    write_lock(config, repo, exp)
+    seal_checkpoints(exp, categories, config=config, repo_root=repo)
+    return cfg_path, exp
+
+
+def _tta_reuse_config(tmp_path: Path, baseline_cfg: Path, baseline: str) -> Path:
+    raw = yaml.safe_load(baseline_cfg.read_text(encoding="utf-8"))
+    tta_raw = yaml.safe_load(
+        (Path(__file__).parents[1] / "configs" / "simplenet_tta.yaml").read_text(encoding="utf-8")
+    )
+    raw["experiment"]["name"] = "sn_tta"
+    raw["eval"]["tta"] = tta_raw["eval"]["tta"]
+    raw["baseline"] = {"experiment_id": baseline, "categories": ["bottle"]}
+    raw["ablation"] = [
+        {
+            **entry,
+            "categories": ["bottle"],
+        }
+        for entry in tta_raw["ablation"][:1]
+    ]
+    path = tmp_path / "sn_tta.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    return path
+
+
+def test_tta_experiment_requires_baseline_and_rejects_train(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    baseline_cfg, baseline_exp = _seed_locked_baseline(
+        tmp_path, monkeypatch, experiment="sn_base", categories=["bottle"]
+    )
+    cfg = _tta_reuse_config(tmp_path, baseline_cfg, "sn_base")
+    runs = tmp_path / "runs"
+    root = tmp_path / "data"
+
+    # 训练阶段对仅推理实验直接拒绝
+    exit_code = run_all_main([
+        "--stage", "train", "--config", str(cfg), "--data-root", str(root),
+        "--experiment-id", "sn_tta", "--runs-dir", str(runs),
+    ])
+    assert exit_code == 2
+    assert "不训练任何模型" in capsys.readouterr().err
+
+    # 未锁定前 evaluate 必须拒绝
+    exit_code = run_all_main([
+        "--stage", "evaluate", "--config", str(cfg), "--data-root", str(root),
+        "--experiment-id", "sn_tta", "--runs-dir", str(runs), "--device", "cpu",
+    ])
+    assert exit_code == 2
+
+    # lock 时会校验基线实验的锁定文件与冻结清单
+    assert run_all_main([
+        "--stage", "lock", "--config", str(cfg), "--data-root", str(root),
+        "--experiment-id", "sn_tta", "--runs-dir", str(runs), "--confirm-plan",
+    ]) == 0
+    assert (runs / "sn_tta" / "experiment_lock.json").is_file()
+    lock = json.loads((runs / "sn_tta" / "experiment_lock.json").read_text())
+    assert lock["baseline"] == {"experiment_id": "sn_base", "categories": ["bottle"]}
+    assert lock["ablations"]["tta_mean"]["tta"]["alpha"] == pytest.approx(0.0)
+
+
+def test_tta_evaluate_and_ablation_reuse_baseline_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import simplenet.evaluator as evaluator
+
+    _, baseline_exp = _seed_locked_baseline(
+        tmp_path, monkeypatch, experiment="sn_base", categories=["bottle"]
+    )
+    baseline_cfg = tmp_path / "sn_base.yaml"
+    cfg = _tta_reuse_config(tmp_path, baseline_cfg, "sn_base")
+    runs = tmp_path / "runs"
+    root = tmp_path / "data"
+    exp = runs / "sn_tta"
+
+    # 先生成基线实验的真实 metrics.json（复用实验的对照来源）
+    evaluator.evaluate_category(
+        load_config(str(baseline_cfg)),
+        root,
+        "bottle",
+        baseline_exp / "bottle" / "checkpoints" / "last.pt",
+        baseline_exp / "bottle",
+        device="cpu",
+        backbone=BackboneExtractor.random_for_test("resnet18"),
+    )
+    assert run_all_main([
+        "--stage", "lock", "--config", str(cfg), "--data-root", str(root),
+        "--experiment-id", "sn_tta", "--runs-dir", str(runs), "--confirm-plan",
+    ]) == 0
+    # seal-checkpoints 不应为仅推理实验重新冻结清单
+    assert run_all_main([
+        "--stage", "seal-checkpoints", "--config", str(cfg), "--data-root", str(root),
+        "--experiment-id", "sn_tta", "--runs-dir", str(runs),
+    ]) == 2
+
+    original = evaluator.evaluate_category
+
+    def _patched(*args, **kwargs):
+        kwargs.setdefault("backbone", BackboneExtractor.random_for_test("resnet18"))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(evaluator, "evaluate_category", _patched)
+    exit_code = run_all_main([
+        "--stage", "evaluate", "--config", str(cfg), "--data-root", str(root),
+        "--experiment-id", "sn_tta", "--runs-dir", str(runs), "--device", "cpu",
+    ])
+    metrics_path = exp / "bottle" / "metrics.json"
+    assert metrics_path.is_file(), exit_code
+    metrics = json.loads(metrics_path.read_text())
+    assert metrics["tta"]["enabled"] is True
+    assert metrics["tta"]["alpha"] == pytest.approx(0.5)
+    assert metrics["checkpoint_experiment_id"] == "sn_base"
+    assert metrics["checkpoint_training_config_sha256"] == metrics["training_config_sha256"]
+
+    exit_code = run_all_main([
+        "--stage", "ablation", "--config", str(cfg), "--data-root", str(root),
+        "--experiment-id", "sn_tta", "--runs-dir", str(runs), "--device", "cpu",
+    ])
+    abl_metrics_path = exp / "ablations" / "tta_mean" / "bottle" / "metrics.json"
+    assert abl_metrics_path.is_file(), exit_code
+    abl = json.loads(abl_metrics_path.read_text())
+    assert abl["tta"]["alpha"] == pytest.approx(0.0)
+    assert abl["tta"]["penalty"] == pytest.approx(0.0)
+
+    # 汇总：主结果来自 TTA 实验，基线与差值来自 sn_base
+    from scripts import simplenet_summarize as summarize
+
+    summary, rows = summarize.build_reuse_summary(
+        exp, baseline_exp, categories=("bottle",), check_lock=False
+    )
+    assert summary["status"] == "COMPLETED"
+    assert summary["baseline_experiment_id"] == "sn_base"
+    assert summary["subset_macro"]["categories"] == ["bottle"]
+    assert rows[0]["image_delta"] == pytest.approx(
+        rows[0]["image_auroc"] - rows[0]["baseline_image_auroc"]
+    )
+    markdown = summarize.reuse_results_markdown(rows, summary)
+    assert "Subset mean (1)" in markdown and "sn_base" in markdown
+
+
+def test_tta_lock_rejects_baseline_switch_and_modified_ablation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, _ = _seed_locked_baseline(tmp_path, monkeypatch, experiment="sn_base", categories=["bottle"])
+    baseline_cfg = tmp_path / "sn_base.yaml"
+    cfg = _tta_reuse_config(tmp_path, baseline_cfg, "sn_base")
+    runs = tmp_path / "runs"
+    root = tmp_path / "data"
+    assert run_all_main([
+        "--stage", "lock", "--config", str(cfg), "--data-root", str(root),
+        "--experiment-id", "sn_tta", "--runs-dir", str(runs), "--confirm-plan",
+    ]) == 0
+
+    from simplenet.config import load_config as _load
+    from simplenet.locking import LockError, verify_lock
+
+    raw = yaml.safe_load(cfg.read_text(encoding="utf-8"))
+    raw["baseline"]["experiment_id"] = "sn_other"
+    bad_path = tmp_path / "sn_tta_bad.yaml"
+    bad_path.write_text(yaml.safe_dump(raw))
+    with pytest.raises(LockError, match="baseline"):
+        verify_lock(_load(str(bad_path)), Path(__file__).parents[1], runs / "sn_tta")
+
+    raw = yaml.safe_load(cfg.read_text(encoding="utf-8"))
+    raw["ablation"][0]["tta"]["penalty"] = 1.0
+    bad_path.write_text(yaml.safe_dump(raw))
+    with pytest.raises(LockError, match="ablation"):
+        verify_lock(_load(str(bad_path)), Path(__file__).parents[1], runs / "sn_tta")
+
+
+def test_tta_lock_rejects_missing_baseline_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, baseline_exp = _seed_locked_baseline(
+        tmp_path, monkeypatch, experiment="sn_base", categories=["bottle"]
+    )
+    baseline_cfg = tmp_path / "sn_base.yaml"
+    cfg = _tta_reuse_config(tmp_path, baseline_cfg, "sn_base")
+    runs = tmp_path / "runs"
+    root = tmp_path / "data"
+    (baseline_exp / "checkpoint_manifest.json").unlink()
+    exit_code = run_all_main([
+        "--stage", "lock", "--config", str(cfg), "--data-root", str(root),
+        "--experiment-id", "sn_tta", "--runs-dir", str(runs), "--confirm-plan",
+    ])
+    assert exit_code == 1
+    assert not (runs / "sn_tta" / "experiment_lock.json").exists()
