@@ -1,3 +1,28 @@
+## P-TTA-impl — Residual TTA Stability Scoring 实现（2026-12-09，`feat/simplenet-tta`）
+
+- 状态：IN_PROGRESS（代码、配置、单元测试、CLI fixture 测试与文档计划已完成；正式锁定与真实测试集评测 `NOT_RUN`，等待学生确认）。
+- 分支：从 `feat/simplenet` 的 `d810053` 创建 `feat/simplenet-tta`。
+- 目标：只改推理端评分，不训练、不改网络结构；复用已锁定 `simplenet_base` 的 checkpoint，评估多视图稳定性评分的检测 / 定位影响。
+- 修改文件：`simplenet/tta.py`（新增）、`simplenet/config.py`、`simplenet/evaluator.py`、`simplenet/locking.py`、`scripts/simplenet_run_all.py`、`scripts/simplenet_summarize.py`、`configs/simplenet_tta.yaml`（新增）、`tests/test_simplenet_tta.py`（新增）、`tests/test_simplenet_config.py`、`tests/test_simplenet_cli.py`、`tests/test_simplenet_trainer_and_eval.py`、`docs/EXPERIMENT_PLAN.md`、`PROGRESS.md`。
+- 实现要点：
+  - `simplenet/tta.py`：`TTASpec`（alpha/penalty/brightness_factors/翻转开关，含参数校验）、`build_views`（原图 + 亮度视图 + 翻转视图；亮度在 RGB [0,1] 空间缩放后重新归一化）、`residual_tta_fuse`（沿视图维的总体标准差，`S_final = alpha*S_0 + (1-alpha)*(mu - penalty*sigma)`）、`predict_with_tta`（逐视图推理，翻转视图空间逆映射，形状/有限性校验，FP32 输出）。`alpha=1` 或 `K=1` 严格退化为原始分数图。
+  - 配置：`eval.tta` 为可选段，启用时写入 eval 哈希（因此进入 `ablation_config_sha256`），不影响 `training_config_sha256`；未声明时不改变既有配置的任何哈希（`configs/simplenet.yaml` 训练哈希仍为 `6a0bfdb9…`）。新增可选 `baseline` 段声明复用的已锁定实验，TTA 消融必须声明 `baseline` 且 `categories` 与之一致。
+  - 锁定：`verify_lock` 校验 `baseline` 与含 `tta` 的消融定义；新增 `verify_baseline_experiment`（基线锁定文件、`metrics.py` 哈希、冻结清单与逐类 checkpoint SHA-256）；`lock` 阶段先生成清单前只读校验基线。仅推理实验拒绝 `train` 与 `seal-checkpoints`。
+  - 评测：`evaluate_category` 支持 `tta_spec` / `tta_override`，`metrics.json` 新增 `tta` 与 `checkpoint_experiment_id`、`checkpoint_training_config_sha256`；复用基线 checkpoint 时按基线身份校验，不再误用本实验训练哈希。
+  - 汇总：`simplenet_summarize --baseline-id` 生成复用实验的子集均值、与基线同子集差值与 `results.md`；类别子集从锁定文件 `baseline.categories` 读取。
+- 执行命令：
+  ```bash
+  uv run --locked --no-sync python -m pytest tests/ -q
+  ```
+- 实际输出：**233 passed**（新增 TTA 单元测试 8 项、配置测试 5 项、CLI/评测复用路径 4 项）。`configs/simplenet_tta.yaml` 训练配置哈希 `6a0bfdb9cfa3d57a025a77e4c55194030f512ee00c456640e852c11d1c2a9127`，与 `simplenet_base` 锁定值一致。
+- 实测开销（随机权重、仅计时，不代表模型质量）：RTX 4060 Laptop、batch=8、320×320、FP32、`wide_resnet50_2`：原版前向 72.7 ms/batch，TTA（3 视图）218.6 ms/batch（约 3.0×）；`max_memory_allocated` 477.4 MiB、`reserved` 612.0 MiB。CPU 对照：919 ms vs 2865 ms（3.1×）。
+- 数据隔离：本次实现与测试全部使用随机张量和 `tmp_path` 人工 fixture；未读取真实测试图或 mask。
+- 配置变更及理由：新增 `configs/simplenet_tta.yaml`（alpha=0.5、penalty=0.5、亮度 0.95/1.05、翻转关闭共 3 视图；消融 `tta_mean` / `tta_std` / `tta_residual`），参数为待验证初始值，须在正式测试前锁定。
+- 依赖变更：无。
+- Git 提交：见本分支提交历史。
+- 阻塞/风险：正式运行需要已锁定 `simplenet_base` 产物（本机 `/media/nyans/OS/dl-assignment-runs`，当前该目录在此会话中不存在，可能位于未挂载的移动介质）以及学生确认；本轮未运行真实测试集。锁定后源码快照变化会使旧锁定实验的 `source_sha256` 校验失败（与既有实验相同的已知行为），未绕过。
+- 下一项：学生审阅 `docs/EXPERIMENT_PLAN.md` 的 TTA 方案与参数 → `plan` → `lock --confirm-plan` → `evaluate`（复用基线，3 类）→ `ablation` → `simplenet_summarize --baseline-id simplenet_base`。
+
 ## SimpleNet 384×384 分辨率对照完整实验（2026-12-07，`feat/simplenet`）
 
 - 状态：DONE（`simplenet_res384` 独立实验的计划锁定、15 类正式训练、checkpoint 清单冻结、15 类子进程课程指标评测、`gaussian_smoothing` 推理消融及汇总均已完成，`lock_check_error: null`）。本实验仅作输入分辨率对照，不覆盖已锁定的 `simplenet_base`（320×320）主结果。

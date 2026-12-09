@@ -172,3 +172,47 @@
 - 原始 map 保留状态已确认：`raw_maps_retained: true`，本地位置 `runs/stfpm_base/<category>/maps/`，归档路径 null，共约 6.1 GiB；磁盘当前可用约 12 GiB。
 - 合成压测 `uv run --locked --no-sync python -m scripts.memory_bench --json` 完成，160×1024×1024，课程函数结果 0.4998778886403238（合成数据），峰值 RSS 8,797,761,536 bytes（约 8.19 GiB），退出后父进程 RSS 回落。运行前可用内存约 9.2 GiB，峰值约为其 89%，超过 60% 门槛。脚本输出 84.7% 使用的是 worker 结束时的 MemAvailable，不能当作运行前比例。该门槛适用于合成 160×1024² 压测；实际 15 类评价已在独立子进程中完成并由课程函数逐位复现，单类最大 167.77M 像素。
 - P8 更新：`scripts.visualize` 已实现并用人工 fixture 验证；已有展示图位于各类 `figures/`，不参与评分。报告骨架及复现文档已准备，案例解释和最终报告仍待学生核对。新增脚本进一步改变锁定源码快照，未重锁。
+
+---
+
+## SimpleNet Residual TTA Stability Scoring（`feat/simplenet-tta` 分支，状态：IMPLEMENTED / FORMAL_RUN_NOT_RUN）
+
+- **实验 ID**：`simplenet_tta`（配置文件 `configs/simplenet_tta.yaml`）。分支从 `feat/simplenet` 的 `d810053` 创建。
+- **定位**：纯推理变体，**不训练任何模型**。`simplenet_run_all --stage evaluate` 直接复用已锁定的 `simplenet_base`（`configs/simplenet.yaml`，训练配置哈希 `6a0bfdb9…`）15 个 checkpoint；`train` 与 `seal-checkpoints` 阶段对本配置直接拒绝，避免产生未经训练的"主结果"。
+- **配置一致性**：`simplenet_tta` 的 `experiment.seed`/`data`/`model`/`train` 与 `simplenet_base` 完全相同，因此 `training_config_sha256 == 6a0bfdb9cfa3d57a025a77e4c55194030f512ee00c456640e852c11d1c2a9127`；TTA 只写入 `eval.tta`，只影响 `eval` 与消融哈希，不改变训练哈希。
+- **评分定义**（$K$ 个视图，第 0 个恒为原图；$S_k$ 为未平滑、未池化的原始 patch 分数图，翻转视图先做空间逆映射）：
+
+  $$\mu(p)=\frac1K\sum_k S_k(p),\quad \sigma(p)=\sqrt{\frac1K\sum_k (S_k(p)-\mu(p))^2},$$
+  $$S_{\mathrm{final}}(p)=\alpha S_0(p)+(1-\alpha)(\mu(p)-\lambda\sigma(p)),\quad s_{\mathrm{img}}=\max_p S_{\mathrm{final}}(p).$$
+
+  融合后仍走原有流程：patch 分数 → 双线性上采样到 320×320（`gaussian_sigma=0.0`）→ 双线性恢复原尺寸 → 取最大值。所有视图的亮度增强在 RGB $[0,1]$ 空间完成（先反归一化、夹紧、缩放、再夹紧、重新归一化），不做逐视图 Min-Max。
+- **第一版参数（初始值，未经验证）**：`alpha=0.5`、`penalty=0.5`、`brightness_factors=[0.95, 1.05]`、双翻转关闭（共 3 视图）。
+- **预先登记的评分消融**（同一批视图，只改 $\alpha/\lambda$，复用同一批基线 checkpoint）：
+
+  | 消融 | 图像级评分 | alpha | penalty |
+  |---|---|---:|---:|
+  | 基线（`simplenet_base` 同类别结果） | $\max S_0$ | — | — |
+  | `tta_mean` | $\max\mu$ | 0.0 | 0.0 |
+  | `tta_std` | $\max(\mu-\lambda\sigma)$ | 0.0 | 0.5 |
+  | `tta_residual` | $\max S_{\mathrm{final}}$ | 0.5 | 0.5 |
+
+  三类（bottle、carpet、screw）与已登记的推理消融保持一致，基于数据类型选择，非测试成绩。
+- **实测开销（本地 RTX 4060 Laptop，batch=8，320×320，`wide_resnet50_2`，FP32，随机权重仅用于计时）**：原版前向 72.7 ms/batch，TTA 3 视图 218.6 ms/batch（约 3.0×）；峰值 `max_memory_allocated` 477.4 MiB、`reserved` 612.0 MiB。该计时不含数据加载与课程指标，且使用随机骨干，仅作量级参考，正式运行需以实际 `metrics.json` 的 `inference_seconds` 为准。
+- **验证状态**：
+  - 单元测试（`tests/test_simplenet_tta.py`）覆盖：视图构造与 RGB 范围、翻转逆映射、$\alpha=1$ 与 $K=1$ 退化为原图、手算融合值、稳定响应保留 / 孤立峰值受罚、非有限值拒绝。
+  - 配置测试覆盖：训练哈希与基线相同、TTA 只进 eval/消融哈希、非法参数拒绝、消融必须声明 `baseline` 且类别一致。
+  - CLI 端到端（人工 fixture）覆盖：未锁定拒绝 evaluate、`train`/`seal-checkpoints` 拒绝、锁定校验基线清单、evaluate/ablation 复用基线 checkpoint 且 `metrics.json` 记录 `checkpoint_experiment_id`、复用汇总的子集均值与差值。
+  - **正式运行（真实测试集）`NOT_RUN`**：按项目规则，需先由学生审阅本计划并执行 `plan → lock --confirm-plan`，再对已锁定的 `simplenet_base` 实验执行 `evaluate` 与 `ablation`，最后用 `simplenet_summarize --baseline-id simplenet_base` 汇总。未看到正式结果前不声称任何性能收益。
+- **执行命令（待学生确认后运行）**：
+
+  ```bash
+  uv run --locked --no-sync python -m scripts.simplenet_run_all --stage plan --config configs/simplenet_tta.yaml --data-root dataset1 --experiment-id simplenet_tta --runs-dir <runs-dir>
+  uv run --locked --no-sync python -m scripts.simplenet_run_all --stage lock --config configs/simplenet_tta.yaml --data-root dataset1 --experiment-id simplenet_tta --runs-dir <runs-dir> --confirm-plan
+  uv run --locked --no-sync python -m scripts.simplenet_run_all --stage evaluate --config configs/simplenet_tta.yaml --data-root dataset1 --experiment-id simplenet_tta --runs-dir <runs-dir> --device cuda
+  uv run --locked --no-sync python -m scripts.simplenet_run_all --stage ablation --config configs/simplenet_tta.yaml --data-root dataset1 --experiment-id simplenet_tta --runs-dir <runs-dir> --device cuda
+  uv run --locked --no-sync python -m scripts.simplenet_summarize --experiment-id simplenet_tta --runs-dir <runs-dir> --baseline-id simplenet_base
+  ```
+
+  其中 `<runs-dir>` 必须与存放已锁定 `simplenet_base` 产物的目录相同（本机为 `/media/nyans/OS/dl-assignment-runs`）；不同目录会因找不到基线锁定文件与清单而失败。
+- **防泄漏约束**：$\alpha$、$\lambda$、视图集合与翻转开关必须在真实测试集推理前锁定；不得根据已观察的测试分数或热图修改这些参数、更换基线 checkpoint 或追加未登记的消融。评价指标为课程 `metrics.image_auroc` 与 `metrics.pixel_auroc`，逐类计算、同类别与基线比较，子集均值不与 15 类宏平均直接比较。
+- **预期收益与局限（待实验验证）**：预期抑制对亮度扰动敏感、仅单视图出现的孤立峰值；稳定存在的系统性误检无法通过 TTA 排除，真实微小缺陷本身也可能不稳定而被惩罚；3 视图约带来 3 倍前向计算量。以上均为假设，不是已观测结果。

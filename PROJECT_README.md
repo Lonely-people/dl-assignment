@@ -58,3 +58,22 @@ uv run --locked --no-sync python -m scripts.visualize --experiment-id stfpm_base
 ```
 
 若原始 map 已归档，工具会提示缺失；请先恢复文件。案例和色标仅用于展示，不可用于调整已锁定方法。正式报告、数据隔离历史和可复现性限制须由学生检查。
+
+## SimpleNet TTA 推理变体（`feat/simplenet-tta` 分支）
+
+`configs/simplenet_tta.yaml` 在 `simplenet_base` 的已训练 checkpoint 上评估 Residual TTA
+Stability Scoring：对原图与亮度视图分别推理，逐 patch 计算均值 `mu` 与标准差 `sigma`，
+按 `S = alpha*S0 + (1-alpha)*(mu - penalty*sigma)` 融合。该配置**不训练模型**，只复用
+`baseline.experiment_id` 指向的已锁定实验 checkpoint；`train` 与 `seal-checkpoints` 阶段会被拒绝。
+
+```bash
+uv run --locked --no-sync python -m scripts.simplenet_run_all --stage plan --config configs/simplenet_tta.yaml --data-root dataset1 --experiment-id simplenet_tta --runs-dir /media/nyans/OS/dl-assignment-runs
+uv run --locked --no-sync python -m scripts.simplenet_run_all --stage lock --config configs/simplenet_tta.yaml --data-root dataset1 --experiment-id simplenet_tta --runs-dir /media/nyans/OS/dl-assignment-runs --confirm-plan
+uv run --locked --no-sync python -m scripts.simplenet_run_all --stage evaluate --config configs/simplenet_tta.yaml --data-root dataset1 --experiment-id simplenet_tta --runs-dir /media/nyans/OS/dl-assignment-runs --device cuda
+uv run --locked --no-sync python -m scripts.simplenet_run_all --stage ablation --config configs/simplenet_tta.yaml --data-root dataset1 --experiment-id simplenet_tta --runs-dir /media/nyans/OS/dl-assignment-runs --device cuda
+uv run --locked --no-sync python -m scripts.simplenet_summarize --experiment-id simplenet_tta --runs-dir /media/nyans/OS/dl-assignment-runs --baseline-id simplenet_base
+```
+
+`--runs-dir` 必须包含已锁定的 `simplenet_base` 目录。`alpha`、`penalty`、视图集合必须在
+真实测试集推理前锁定，锁定后不得根据测试分数调整。完整定义、消融表与实测开销见
+`docs/EXPERIMENT_PLAN.md`。
