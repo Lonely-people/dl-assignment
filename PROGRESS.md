@@ -1,6 +1,45 @@
+## P-TTA-run — Residual TTA 正式评测与消融（2026-12-09，`feat/simplenet-tta`）
+
+- 状态：DONE（仅推理，未训练；bottle、carpet、screw 的主评测、3 项评分消融与汇总均真实完成，`lock_check_error: null`；已用课程函数从保存的 `.npy` + mask 逐位复算一致）。
+- 基线来源：`simplenet_base`（`configs/simplenet.yaml`，训练配置哈希 `6a0bfdb9…`）。产物位于 NTFS 分区 `/dev/nvme0n1p3`（标签 `OS`），先前未挂载；本轮用 `udisksctl mount -b /dev/nvme0n1p3 -o ro` 以**只读**方式挂载到 `/media/nyans/OS`，未写入或改写任何基线文件。三类 checkpoint 的 SHA-256 与 `checkpoint_manifest.json` 逐一复核一致（bottle/carpet/screw，epoch 40，completed）。
+- 存储位置：本轮 TTA 产物写入可写的 `/var/tmp/dl-assignment-runs/simplenet_tta`（`raw_maps_retained: true`，仅 3 类，约 0.3 GiB），并在该目录下创建只读符号链接 `simplenet_base -> /media/nyans/OS/dl-assignment-runs/simplenet_base`，使 `verify_baseline_experiment` 的"同一 runs-dir"约定成立。未复制基线 checkpoint。可用空间：`/var/tmp` 约 14 GiB、`/home` 约 14 GiB、只读 OS 分区 52 GiB。
+- 执行命令（真实运行）：
+  ```bash
+  uv run --locked --no-sync python -m pytest tests/ -q          # 234 passed
+  uv run --locked --no-sync python -m scripts.simplenet_run_all --stage plan --config configs/simplenet_tta.yaml --data-root dataset1 --experiment-id simplenet_tta --runs-dir /var/tmp/dl-assignment-runs
+  uv run --locked --no-sync python -m scripts.simplenet_run_all --stage lock --config configs/simplenet_tta.yaml --data-root dataset1 --experiment-id simplenet_tta --runs-dir /var/tmp/dl-assignment-runs --confirm-plan
+  uv run --locked --no-sync python -u -m scripts.simplenet_run_all --stage evaluate --config configs/simplenet_tta.yaml --data-root dataset1 --experiment-id simplenet_tta --runs-dir /var/tmp/dl-assignment-runs --device cuda
+  uv run --locked --no-sync python -u -m scripts.simplenet_run_all --stage ablation --config configs/simplenet_tta.yaml --data-root dataset1 --experiment-id simplenet_tta --runs-dir /var/tmp/dl-assignment-runs --device cuda
+  uv run --locked --no-sync python -m scripts.simplenet_summarize --experiment-id simplenet_tta --runs-dir /var/tmp/dl-assignment-runs --baseline-id simplenet_base
+  ```
+- 主结果（`alpha=0.5`、`penalty=0.5`、亮度 0.95/1.05 共 3 视图，双翻转关闭；课程 `metrics.py`，6 位小数）：
+
+  | 类别 | 基线 Image | TTA Image | ΔImage | 基线 Pixel | TTA Pixel | ΔPixel |
+  |---|---:|---:|---:|---:|---:|---:|
+  | bottle | 0.999206 | 0.999206 | +0.000000 | 0.980062 | 0.979974 | -0.000088 |
+  | carpet | 0.991172 | 0.991172 | +0.000000 | 0.978817 | 0.978779 | -0.000038 |
+  | screw | 0.903669 | 0.904899 | +0.001230 | 0.981297 | 0.981365 | +0.000067 |
+  | **子集均值 (3)** | **0.964682** | **0.965092** | **+0.000410** | **0.980059** | **0.980039** | **-0.000020** |
+
+- 提前登记的评分消融（同一 baseline checkpoint，只改 `alpha/penalty`；未舍入差值相对基线同类别）：
+
+  | 消融 | alpha | penalty | bottle ΔImg/ΔPix | carpet ΔImg/ΔPix | screw ΔImg/ΔPix |
+  |---|---:|---:|---|---|---|
+  | `tta_mean` | 0.0 | 0.0 | +0.000000 / -0.001336 | +0.000000 / -0.000016 | +0.001435 / -0.000322 |
+  | `tta_std` | 0.0 | 0.5 | +0.000794 / -0.000212 | +0.000000 / -0.000078 | +0.003279 / +0.000118 |
+  | `tta_residual` | 0.5 | 0.5 | +0.000000 / -0.000088 | +0.000000 / -0.000038 | +0.001230 / +0.000067 |
+
+- 解释：本次 3 视图 TTA 的变化幅度都很小；Image AUROC 在 screw 上有 `+0.0012`（screw 基线的图像分数本身偏低、波动较大），在 bottle/carpet 上达饱和（已接近 1.0 或排序不变）。Pixel AUROC 基本持平，`tta_mean` 在 bottle 上略有下降。`tta_std` 是本次唯一在 screw 上同时提升两个指标的变体。**子集均值只与基线同子集比较，不与 15 类宏平均直接比较。**
+- 实测开销：3 类推理合计 TTA **19.32 s** vs 基线 **14.06 s**（约 1.37×，含数据加载与上采样；纯前向计时约 3×，见计划文档）；每类峰值 `max_memory_allocated` **503,913,472 bytes（约 480.6 MiB）**。子进程课程指标耗时 17.9–51.7 s/类。
+- 汇总修复：首轮汇总在复用基线路径上崩溃（`main()` 取 `summary['baseline']['image_auroc_4dp']`，该字段仅全 15 类路径填充），且遗漏了复用实验的消融汇总，并会写出空值的 `MACRO(15)` 行。已修复为：复用路径打印子集均值、`results.csv` 写 `SUBSET(n)` 行而不写 `MACRO(15)`、`summary.json/issues/results.md` 收录 9 条消融记录；新增端到端测试 `test_tta_summarize_main_writes_subset_results_and_ablations`。修复后重跑汇总 exit 0，`lock_check_error: null`。
+- 修改文件：`scripts/simplenet_summarize.py`、`tests/test_simplenet_cli.py`、`PROGRESS.md`、`docs/EXPERIMENT_PLAN.md`、`PROJECT_README.md`。
+- 依赖变更：无。数据隔离：训练数据未使用；测试图与 mask 仅用于本次已锁定实验的正式评价，未据此修改任何参数或 checkpoint。
+- 阻塞/风险：基线位于外接/内置 NTFS 分区，需先只读挂载才能复现；只读挂载期间若需重跑评测，输出目录仍应指向可写的 `/var/tmp`。TTA 的提升很小，不能据此宣称方法优于基线；翻转视图与其他亮度系数未评估，且不得在看到本结果后追加改参。
+- 下一项：学生复核结果与表述 → 将 TTA 内容并入报告/展示；如需扩展到全 15 类，须在**未查看**新类别测试结果的前提下另行预登记并锁定配置。
+
 ## P-TTA-impl — Residual TTA Stability Scoring 实现（2026-12-09，`feat/simplenet-tta`）
 
-- 状态：IN_PROGRESS（代码、配置、单元测试、CLI fixture 测试与文档计划已完成；正式锁定与真实测试集评测 `NOT_RUN`，等待学生确认）。
+- 状态：SUPERSEDED（实现阶段记录；正式运行见上方 P-TTA-run 条目）。
 - 分支：从 `feat/simplenet` 的 `d810053` 创建 `feat/simplenet-tta`。
 - 目标：只改推理端评分，不训练、不改网络结构；复用已锁定 `simplenet_base` 的 checkpoint，评估多视图稳定性评分的检测 / 定位影响。
 - 修改文件：`simplenet/tta.py`（新增）、`simplenet/config.py`、`simplenet/evaluator.py`、`simplenet/locking.py`、`scripts/simplenet_run_all.py`、`scripts/simplenet_summarize.py`、`configs/simplenet_tta.yaml`（新增）、`tests/test_simplenet_tta.py`（新增）、`tests/test_simplenet_config.py`、`tests/test_simplenet_cli.py`、`tests/test_simplenet_trainer_and_eval.py`、`docs/EXPERIMENT_PLAN.md`、`PROGRESS.md`。

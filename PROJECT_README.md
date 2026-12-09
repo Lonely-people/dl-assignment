@@ -67,13 +67,25 @@ Stability Scoring：对原图与亮度视图分别推理，逐 patch 计算均�
 `baseline.experiment_id` 指向的已锁定实验 checkpoint；`train` 与 `seal-checkpoints` 阶段会被拒绝。
 
 ```bash
-uv run --locked --no-sync python -m scripts.simplenet_run_all --stage plan --config configs/simplenet_tta.yaml --data-root dataset1 --experiment-id simplenet_tta --runs-dir /media/nyans/OS/dl-assignment-runs
-uv run --locked --no-sync python -m scripts.simplenet_run_all --stage lock --config configs/simplenet_tta.yaml --data-root dataset1 --experiment-id simplenet_tta --runs-dir /media/nyans/OS/dl-assignment-runs --confirm-plan
-uv run --locked --no-sync python -m scripts.simplenet_run_all --stage evaluate --config configs/simplenet_tta.yaml --data-root dataset1 --experiment-id simplenet_tta --runs-dir /media/nyans/OS/dl-assignment-runs --device cuda
-uv run --locked --no-sync python -m scripts.simplenet_run_all --stage ablation --config configs/simplenet_tta.yaml --data-root dataset1 --experiment-id simplenet_tta --runs-dir /media/nyans/OS/dl-assignment-runs --device cuda
-uv run --locked --no-sync python -m scripts.simplenet_summarize --experiment-id simplenet_tta --runs-dir /media/nyans/OS/dl-assignment-runs --baseline-id simplenet_base
+# 基线 simplenet_base 位于 NTFS 分区时先只读挂载（本机 /dev/nvme0n1p3，标签 OS）
+udisksctl mount -b /dev/nvme0n1p3 -o ro
+# TTA 产物写到可写目录；该目录下用只读符号链接指向基线，满足“同一 runs-dir”约定
+mkdir -p /var/tmp/dl-assignment-runs
+ln -sfn /media/nyans/OS/dl-assignment-runs/simplenet_base /var/tmp/dl-assignment-runs/simplenet_base
+
+RUNS=/var/tmp/dl-assignment-runs
+uv run --locked --no-sync python -m scripts.simplenet_run_all --stage plan --config configs/simplenet_tta.yaml --data-root dataset1 --experiment-id simplenet_tta --runs-dir "$RUNS"
+uv run --locked --no-sync python -m scripts.simplenet_run_all --stage lock --config configs/simplenet_tta.yaml --data-root dataset1 --experiment-id simplenet_tta --runs-dir "$RUNS" --confirm-plan
+uv run --locked --no-sync python -u -m scripts.simplenet_run_all --stage evaluate --config configs/simplenet_tta.yaml --data-root dataset1 --experiment-id simplenet_tta --runs-dir "$RUNS" --device cuda
+uv run --locked --no-sync python -u -m scripts.simplenet_run_all --stage ablation --config configs/simplenet_tta.yaml --data-root dataset1 --experiment-id simplenet_tta --runs-dir "$RUNS" --device cuda
+uv run --locked --no-sync python -m scripts.simplenet_summarize --experiment-id simplenet_tta --runs-dir "$RUNS" --baseline-id simplenet_base
 ```
 
 `--runs-dir` 必须包含已锁定的 `simplenet_base` 目录。`alpha`、`penalty`、视图集合必须在
 真实测试集推理前锁定，锁定后不得根据测试分数调整。完整定义、消融表与实测开销见
 `docs/EXPERIMENT_PLAN.md`。
+
+2026-12-09 已在 bottle、carpet、screw 上完成正式评测与 3 项评分消融（复用
+`simplenet_base` checkpoint，`lock_check_error: null`）。子集均值 Image AUROC 0.9651
+（基线 0.9647，Δ+0.0004）、Pixel AUROC 0.9800（基线 0.9801，Δ-0.0000）；逐类与消融表见
+`docs/EXPERIMENT_PLAN.md` 或 `/var/tmp/dl-assignment-runs/simplenet_tta/results.md`。

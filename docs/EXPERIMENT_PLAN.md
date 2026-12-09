@@ -202,17 +202,35 @@
   - 单元测试（`tests/test_simplenet_tta.py`）覆盖：视图构造与 RGB 范围、翻转逆映射、$\alpha=1$ 与 $K=1$ 退化为原图、手算融合值、稳定响应保留 / 孤立峰值受罚、非有限值拒绝。
   - 配置测试覆盖：训练哈希与基线相同、TTA 只进 eval/消融哈希、非法参数拒绝、消融必须声明 `baseline` 且类别一致。
   - CLI 端到端（人工 fixture）覆盖：未锁定拒绝 evaluate、`train`/`seal-checkpoints` 拒绝、锁定校验基线清单、evaluate/ablation 复用基线 checkpoint 且 `metrics.json` 记录 `checkpoint_experiment_id`、复用汇总的子集均值与差值。
-  - **正式运行（真实测试集）`NOT_RUN`**：按项目规则，需先由学生审阅本计划并执行 `plan → lock --confirm-plan`，再对已锁定的 `simplenet_base` 实验执行 `evaluate` 与 `ablation`，最后用 `simplenet_summarize --baseline-id simplenet_base` 汇总。未看到正式结果前不声称任何性能收益。
-- **执行命令（待学生确认后运行）**：
+  - **正式运行（真实测试集）`DONE`（2026-12-09）**：已执行 `plan → lock --confirm-plan → evaluate → ablation → simplenet_summarize --baseline-id simplenet_base`；基线 checkpoint 经只读挂载校验、哈希与冻结清单一致，`lock_check_error: null`。结果见下方"正式结果"。
+- **执行命令（本轮实际运行）**：
 
   ```bash
-  uv run --locked --no-sync python -m scripts.simplenet_run_all --stage plan --config configs/simplenet_tta.yaml --data-root dataset1 --experiment-id simplenet_tta --runs-dir <runs-dir>
-  uv run --locked --no-sync python -m scripts.simplenet_run_all --stage lock --config configs/simplenet_tta.yaml --data-root dataset1 --experiment-id simplenet_tta --runs-dir <runs-dir> --confirm-plan
-  uv run --locked --no-sync python -m scripts.simplenet_run_all --stage evaluate --config configs/simplenet_tta.yaml --data-root dataset1 --experiment-id simplenet_tta --runs-dir <runs-dir> --device cuda
-  uv run --locked --no-sync python -m scripts.simplenet_run_all --stage ablation --config configs/simplenet_tta.yaml --data-root dataset1 --experiment-id simplenet_tta --runs-dir <runs-dir> --device cuda
-  uv run --locked --no-sync python -m scripts.simplenet_summarize --experiment-id simplenet_tta --runs-dir <runs-dir> --baseline-id simplenet_base
+  uv run --locked --no-sync python -m scripts.simplenet_run_all --stage plan --config configs/simplenet_tta.yaml --data-root dataset1 --experiment-id simplenet_tta --runs-dir /var/tmp/dl-assignment-runs
+  uv run --locked --no-sync python -m scripts.simplenet_run_all --stage lock --config configs/simplenet_tta.yaml --data-root dataset1 --experiment-id simplenet_tta --runs-dir /var/tmp/dl-assignment-runs --confirm-plan
+  uv run --locked --no-sync python -u -m scripts.simplenet_run_all --stage evaluate --config configs/simplenet_tta.yaml --data-root dataset1 --experiment-id simplenet_tta --runs-dir /var/tmp/dl-assignment-runs --device cuda
+  uv run --locked --no-sync python -u -m scripts.simplenet_run_all --stage ablation --config configs/simplenet_tta.yaml --data-root dataset1 --experiment-id simplenet_tta --runs-dir /var/tmp/dl-assignment-runs --device cuda
+  uv run --locked --no-sync python -m scripts.simplenet_summarize --experiment-id simplenet_tta --runs-dir /var/tmp/dl-assignment-runs --baseline-id simplenet_base
   ```
 
-  其中 `<runs-dir>` 必须与存放已锁定 `simplenet_base` 产物的目录相同（本机为 `/media/nyans/OS/dl-assignment-runs`）；不同目录会因找不到基线锁定文件与清单而失败。
-- **防泄漏约束**：$\alpha$、$\lambda$、视图集合与翻转开关必须在真实测试集推理前锁定；不得根据已观察的测试分数或热图修改这些参数、更换基线 checkpoint 或追加未登记的消融。评价指标为课程 `metrics.image_auroc` 与 `metrics.pixel_auroc`，逐类计算、同类别与基线比较，子集均值不与 15 类宏平均直接比较。
-- **预期收益与局限（待实验验证）**：预期抑制对亮度扰动敏感、仅单视图出现的孤立峰值；稳定存在的系统性误检无法通过 TTA 排除，真实微小缺陷本身也可能不稳定而被惩罚；3 视图约带来 3 倍前向计算量。以上均为假设，不是已观测结果。
+  其中 `<runs-dir>` 必须包含可解析到已锁定 `simplenet_base` 产物的目录。本机基线位于 NTFS 分区（`/media/nyans/OS/dl-assignment-runs/simplenet_base`），先以 `udisksctl mount -b /dev/nvme0n1p3 -o ro` 只读挂载；TTA 产物写入 `/var/tmp/dl-assignment-runs/simplenet_tta`，并用只读符号链接 `simplenet_base` 指向基线目录（不复制、不改写基线）。
+- **正式结果（真实产物，6 位小数；课程 `metrics.py`；子集均值仅与基线同子集比较）**：
+
+  | 类别 | 基线 Image | TTA Image | ΔImage | 基线 Pixel | TTA Pixel | ΔPixel |
+  |---|---:|---:|---:|---:|---:|---:|
+  | bottle | 0.999206 | 0.999206 | +0.000000 | 0.980062 | 0.979974 | -0.000088 |
+  | carpet | 0.991172 | 0.991172 | +0.000000 | 0.978817 | 0.978779 | -0.000038 |
+  | screw | 0.903669 | 0.904899 | +0.001230 | 0.981297 | 0.981365 | +0.000067 |
+  | **子集均值 (3)** | **0.964682** | **0.965092** | **+0.000410** | **0.980059** | **0.980039** | **-0.000020** |
+
+  评分消融（未舍入差值相对基线同类别）：
+
+  | 消融 | alpha | penalty | bottle ΔImg/ΔPix | carpet ΔImg/ΔPix | screw ΔImg/ΔPix |
+  |---|---:|---:|---|---|---|
+  | `tta_mean` | 0.0 | 0.0 | +0.000000 / -0.001336 | +0.000000 / -0.000016 | +0.001435 / -0.000322 |
+  | `tta_std` | 0.0 | 0.5 | +0.000794 / -0.000212 | +0.000000 / -0.000078 | +0.003279 / +0.000118 |
+  | `tta_residual` | 0.5 | 0.5 | +0.000000 / -0.000088 | +0.000000 / -0.000038 | +0.001230 / +0.000067 |
+
+  3 类推理合计 TTA 19.32 s vs 基线 14.06 s（约 1.37×，含数据加载；纯前向约 3×）；类别推理峰值显存 503,913,472 bytes（约 480.6 MiB）。保存的 `.npy` + mask 已用课程函数逐位复算，与 `metrics.json` 相等。
+- **结论与局限（基于本轮实测）**：本次 3 视图设置对 bottle/carpet 几乎没有影响（图像级排序不变，Pixel 略降），对 screw 有小幅正增益（Image +0.0012）；`tta_std` 是唯一在 screw 上两项指标同时提升的变体。整体变化幅度接近排序噪声，不能据此宣称 TTA 显著优于基线。翻转视图、其他亮度系数与全 15 类扩展均未评估，且不得基于本结果追加改参。
+- **防泄漏约束**：$\alpha$、$\lambda$、视图集合与翻转开关在真实测试集推理前已锁定；未根据已观察的测试分数或热图修改这些参数、更换基线 checkpoint 或追加未登记的消融。评价指标为课程 `metrics.image_auroc` 与 `metrics.pixel_auroc`，逐类计算、同类别与基线比较，子集均值不与 15 类宏平均直接比较。
