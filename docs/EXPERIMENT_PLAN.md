@@ -1,8 +1,9 @@
 # 实验计划与锁定记录
 
-## SimpleNet GLASS 协同合成实验（`simplenet_glass`，`feat/simplenet-glass` 分支，状态：PLAN / AWAITING_STUDENT_CONFIRMATION）
+## SimpleNet GLASS 协同合成实验（`simplenet_glass`，`feat/simplenet-glass` 分支，状态：COMPLETED）
 
-- **实验 ID**：`simplenet_glass`（配置文件 `configs/simplenet_glass.yaml`，默认存储目录 `runs/simplenet_glass`）。
+- **实验 ID**：`simplenet_glass`（配置文件 `configs/simplenet_glass.yaml`）。
+- **存储与原始图策略（2026-12-09 学生指示执行训练/评测/消融后登记）**：`--runs-dir /var/tmp/dl-assignment-runs`（与仓库同在 `/` 分区，可用约 36 GiB），产物目录 `/var/tmp/dl-assignment-runs/simplenet_glass`。`save_raw_maps=true`，15 类主实验与 3 类消融的 float32 `.npy` 原图**保留在原处**（预计约 7.4 GiB），不移动、不归档；`summary.json` 记录 `raw_maps_retained: true`、`raw_maps_archive: null`。`/var/tmp` 属易失目录，需要长期保存时应由学生迁移到外接盘。
 - **研究问题**：在已锁定的 `simplenet_base` 上，把训练期伪异常来源从“各向同性高斯噪声”替换为 GLASS（Chen et al., ECCV 2024）的两路协同合成，能否改善对微弱缺陷的判别；判别器、损失与推理路径保持不变。
 - **改动范围（训练端，代码层 + 配置层）**：
   - **GAS（特征空间，GLASS §3.2）**：先加 `noise_std=0.015` 的各向同性高斯噪声，再沿“判别器 logit **下降**”方向（等价于 GLASS 式 1 对异常损失的梯度上升）做 `gas_steps=3` 步归一化梯度步进，最后把扰动范数截断到 `[0.5, 1.0] * r_ref`（`r_ref = noise_std * sqrt(adapter_dim)`）的环形壳层，使合成异常贴近正常流形外缘。合成阶段判别器临时 `eval()`，不更新 BN 统计。
@@ -12,6 +13,42 @@
 - **消融**：`gaussian_smoothing`（`gaussian_sigma: 0.0 → 4.0`），类别 bottle / carpet / screw，复用本实验 checkpoint。
 - **防泄漏**：训练只用各类 `train/good`；pilot 的损失收敛检查与表示坍缩检查都在训练图与随机人工张量上完成，不读任何 `test/` 图像或 `ground_truth/`。正式锁定与 15 类训练需学生在审阅本计划后确认再执行。
 - **Pilot 证据（已完成，真实运行）**：`bottle/train/good`，40 epochs，CUDA；损失 `1.9523 → 0.4662`（epoch 20）后趋于平台，`fake_loss 0.76 → 0.014`、`las_loss 0.52 → 0.11`，无 NaN；与失败的历史 `simplenet_manifold`（损失停滞在 ≈1.0、宏 Image AUROC 0.5066）形成对照。详见 `PROGRESS.md`。
+
+### `simplenet_glass` 正式运行结果（2026-12-09，真实产物，未舍入；报告统一 4 位、先平均后舍入）
+
+- **流程**：`plan` → `lock --confirm-plan`（`training_config_sha256 = 1453350b…0c49`）→ `train`（CUDA，中途被会话中断后 `--resume` 续跑，已完成类别跳过；`hazelnut` 从 epoch 25 恢复）→ `seal-checkpoints`（15 类 `last.pt` 冻结）→ `evaluate`（CUDA）→ `ablation` → `simplenet_summarize`。`lock_check_error: null`。
+- **训练统计**：15 类 × 40 epochs，`n_train=3629`，总步数 8,840、优化器更新 8,827、AMP 跳过 13、总耗时 3,370.05 s；峰值显存（`train_summary.json` 中各类最大值）allocated 2,252,904,448 B（约 2.10 GiB）、reserved 2,757,754,880 B（约 2.57 GiB）。训练损失在各类均收敛至平台（bottle 0.4099、carpet 0.0865、wood 0.2042、zipper 0.2217 等），无 NaN。
+- **负结果**：宏平均 Image AUROC **0.841655**（0.8417）、Pixel AUROC **0.735529**（0.7355）。对比 `simplenet_base`（0.976336 / 0.974427）：Image **−0.134681**、Pixel **−0.238898**，15 类中除 grid、zipper 等少数类别外普遍下降，`pill` 像素级仅 0.2910、`wood` 两项均约 0.6。
+- **可能原因（待验证，不据此改方法）**：GLASS 合成的伪异常更强、更贴近流形外缘，判别器把“正常度”边界压得过窄（训练 `true_loss` 明显高于基线同轮值），对微弱缺陷的响应被削弱；这是基于训练曲线与逐类结果的推测，未做因果实验确认。
+
+| 类别 | 正常测试 | 异常测试 | Image AUROC | Pixel AUROC |
+|---|---:|---:|---:|---:|
+| carpet | 28 | 89 | 0.694222 | 0.816574 |
+| grid | 21 | 57 | 0.978279 | 0.982062 |
+| leather | 32 | 92 | 0.831522 | 0.627920 |
+| tile | 33 | 84 | 0.948413 | 0.728390 |
+| wood | 19 | 60 | 0.628070 | 0.600632 |
+| bottle | 20 | 63 | 0.979365 | 0.782251 |
+| cable | 58 | 92 | 0.756372 | 0.678221 |
+| capsule | 23 | 109 | 0.951336 | 0.896905 |
+| hazelnut | 40 | 70 | 0.796071 | 0.814723 |
+| metal_nut | 22 | 93 | 0.928152 | 0.815479 |
+| pill | 26 | 141 | 0.785052 | 0.291001 |
+| screw | 41 | 119 | 0.787866 | 0.796751 |
+| toothbrush | 12 | 30 | 0.800000 | 0.603727 |
+| transistor | 60 | 40 | 0.785833 | 0.676278 |
+| zipper | 32 | 119 | 0.974265 | 0.922024 |
+| **宏平均 (15)** | 467 | 1258 | **0.841655** | **0.735529** |
+
+### 消融：`gaussian_smoothing`（复用本实验 checkpoint，仅推理端 `gaussian_sigma: 0.0 → 4.0`）
+
+| 类别 | Gaussian Sigma | Image AUROC | ΔImage | Pixel AUROC | ΔPixel |
+|---|---:|---:|---:|---:|---:|
+| carpet | 4.0 | 0.699839 | +0.005618 | 0.823253 | +0.006679 |
+| bottle | 4.0 | 0.961905 | −0.017460 | 0.786125 | +0.003874 |
+| screw | 4.0 | 0.774749 | −0.013117 | 0.789483 | −0.007269 |
+
+- 平滑对两指标的影响很小且方向不一致，无法补救该变体相对基线的差距。
 
 ## SimpleNet 正式实验与锁定记录（`feat/simplenet` 分支，状态：COMPLETED）
 

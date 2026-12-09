@@ -1,6 +1,34 @@
+## SimpleNet GLASS 正式实验：15 类训练、评测与消融（2026-12-09，`feat/simplenet-glass`）
+
+- 状态：DONE（`simplenet_glass` 锁定、15 类正式训练、checkpoint 冻结、15 类子进程课程指标评测、`gaussian_smoothing` 消融与汇总全部完成；`lock_check_error: null`）。**结果为负**：宏平均显著低于已锁定的 `simplenet_base`，未覆盖任何既有产物。
+- 存储：`--runs-dir /var/tmp/dl-assignment-runs`，产物 `/var/tmp/dl-assignment-runs/simplenet_glass`（`/var/tmp` 与仓库同在 `/` 分区；原图 `.npy` 保留在原处，`raw_maps_retained: true`）。日志 `logs/simplenet_glass_{train,eval,ablation}.log`。
+- 执行命令（真实运行；`--data-root` 指向主工作树的 `dataset1`，只读）：
+  ```bash
+  uv run --locked --no-sync python -m scripts.simplenet_run_all --stage plan --config configs/simplenet_glass.yaml --data-root /home/nyans/Desktop/dl-assignment/dataset1 --experiment-id simplenet_glass --runs-dir /var/tmp/dl-assignment-runs
+  uv run --locked --no-sync python -m scripts.simplenet_run_all --stage lock --config configs/simplenet_glass.yaml --data-root ... --experiment-id simplenet_glass --runs-dir /var/tmp/dl-assignment-runs --confirm-plan
+  uv run --locked --no-sync python -u -m scripts.simplenet_run_all --stage train --config configs/simplenet_glass.yaml --data-root ... --experiment-id simplenet_glass --runs-dir /var/tmp/dl-assignment-runs --device cuda
+  # 首次训练被会话中断于 hazelnut epoch 25；核对 checkpoint 哈希后以 --resume 续跑，已完成类别跳过
+  uv run --locked --no-sync python -u -m scripts.simplenet_run_all --stage train ... --device cuda --resume
+  uv run --locked --no-sync python -m scripts.simplenet_run_all --stage seal-checkpoints ...
+  uv run --locked --no-sync python -u -m scripts.simplenet_run_all --stage evaluate ... --device cuda
+  # 消融首次因系统内存压力在 bottle、carpet 后被终止；随后原样重跑（脚本按类覆盖 metrics.json）补完 screw
+  uv run --locked --no-sync python -u -m scripts.simplenet_run_all --stage ablation ... --device cuda
+  uv run --locked --no-sync python -m scripts.simplenet_summarize --experiment-id simplenet_glass --runs-dir /var/tmp/dl-assignment-runs
+  ```
+- 训练实测（15 类 × 40 epochs，CUDA）：`n_train=3629`；总步数 **8,840**、更新 **8,827**、AMP 跳过 **13**、总耗时 **3,370.05 s**（约 56 分钟；含 15 类各自建载入缓存）。峰值显存 allocated **2,252,904,448 B（约 2.10 GiB）** / reserved **2,757,754,880 B（约 2.57 GiB）**。各类损失收敛至平台，无 NaN；bottle `0.4099`、carpet `0.0865`、wood `0.2042`、zipper `0.2217`。
+- **主结果（未舍入逐类等权平均）**：Image AUROC **0.841655**（0.8417）、Pixel AUROC **0.735529**（0.7355）。对比 `simplenet_base`（0.976336 / 0.974427）：Image **−0.134681**、Pixel **−0.238898**。最弱：`pill` Pixel 0.2910、`wood` Image 0.6281 / Pixel 0.6006；`grid`、`zipper` 与基线接近。
+- 消融 `gaussian_smoothing`（bottle/carpet/screw，`gaussian_sigma=4.0` vs 0.0，Δ 未舍入）：carpet Image +0.005618 / Pixel +0.006679；bottle −0.017460 / +0.003874；screw −0.013117 / −0.007269。平滑影响很小且方向不一致。
+- 完整性核对（复核脚本）：`verify_lock` 通过（`training_config_sha256=1453350b…0c49`），15 类 `verify_checkpoint_manifest` 通过，每类 `metrics.json.checkpoint_sha256` 等于冻结清单值，`summary.json` 状态 COMPLETED、`lock_check_error: null`。测试样本合计 467 正常 + 1258 异常，与课程表一致。
+- 配置/代码变更：无（锁定后未改 `.py`、`configs/simplenet_glass.yaml`、`metrics.py` 或依赖）；仅更新 `docs/EXPERIMENT_PLAN.md` 与 `PROGRESS.md` 记录真实结果。
+- 依赖变更：无。
+- 阻塞/风险：`/var/tmp` 为易失目录，原始 map 需要长期保存时建议迁移；训练曾因会话结束中断一次、消融曾因内存压力被系统终止一次，均已通过续跑/原样重跑完成，未改变锁定配置与评分规则。
+- 下一步（待学生决定）：是否保留该分支；如需分析失败机制，只能基于训练曲线与逐类结果做推测，不得据此在看过测试表现后继续调参。
+
+---
+
 ## SimpleNet GLASS 协同合成：实现、单测与 bottle 收敛 pilot（2026-12-09，`feat/simplenet-glass`）
 
-- 状态：IN_PROGRESS（代码实现 + 单元测试 + bottle 真实数据 pilot 已完成；正式 15 类训练、锁定期与测试集评测**尚未**执行，等待学生确认计划）。
+- 状态：DONE（代码实现 + 单元测试 + bottle 真实数据 pilot；正式流程已在上方小节完成）。
 - 分支基线：从 `feat/simplenet`（`d810053`）切出新分支 `feat/simplenet-glass`；独立 worktree `../dl-assignment-glass`，不干扰主工作树中运行中的 `simplenet_adapter_ln`。
 - 修改文件：
   - `simplenet/las.py`（新增）：LAS 图像空间局部合成（带限噪声 mask + 256-bin Otsu 前景约束 + 同批正常图纹理 + `beta` 叠加，GLASS 式 3/4 的课程适配）。
