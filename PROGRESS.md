@@ -1,6 +1,34 @@
+## P-hard-mining-run — 困难样本挖掘正式训练、评测与消融（2026-12-09，`feat/simplenet-hard-mining`）
+
+- 状态：DONE（`simplenet_hard_mining` 在 `cb5a25a` 完成计划锁定、15 类正式训练、checkpoint 清单冻结、15 类子进程课程指标评测、`gaussian_smoothing` 推理消融与汇总；`lock_check_error: null`）。
+- 存储位置：`--runs-dir /var/tmp/dl-assignment-runs`，实验目录占 **11 GiB**，`raw_maps_retained: true`。
+- 执行命令（实际运行）：
+  ```bash
+  uv run --locked --no-sync python -m pytest tests/ -q
+  uv run --locked --no-sync python -m scripts.simplenet_run_all --stage plan --config configs/simplenet_hard_mining.yaml --data-root dataset1 --experiment-id simplenet_hard_mining --runs-dir /var/tmp/dl-assignment-runs
+  uv run --locked --no-sync python -m scripts.simplenet_run_all --stage lock --config configs/simplenet_hard_mining.yaml --data-root dataset1 --experiment-id simplenet_hard_mining --runs-dir /var/tmp/dl-assignment-runs --confirm-plan
+  uv run --locked --no-sync python -u -m scripts.simplenet_run_all --stage train --config configs/simplenet_hard_mining.yaml --data-root dataset1 --experiment-id simplenet_hard_mining --runs-dir /var/tmp/dl-assignment-runs --device cuda
+  uv run --locked --no-sync python -m scripts.simplenet_run_all --stage seal-checkpoints --config configs/simplenet_hard_mining.yaml --data-root dataset1 --experiment-id simplenet_hard_mining --runs-dir /var/tmp/dl-assignment-runs
+  uv run --locked --no-sync python -u -m scripts.simplenet_run_all --stage evaluate --config configs/simplenet_hard_mining.yaml --data-root dataset1 --experiment-id simplenet_hard_mining --runs-dir /var/tmp/dl-assignment-runs --device cuda
+  uv run --locked --no-sync python -u -m scripts.simplenet_run_all --stage ablation --config configs/simplenet_hard_mining.yaml --data-root dataset1 --experiment-id simplenet_hard_mining --runs-dir /var/tmp/dl-assignment-runs --device cuda
+  uv run --locked --no-sync python -m scripts.simplenet_summarize --experiment-id simplenet_hard_mining --runs-dir /var/tmp/dl-assignment-runs
+  ```
+- 实际输出与产物：
+  - 全套测试 220 passed；plan → lock（`training_config_sha256=a13ecdf6…`，消融哈希 `bf68dea4…`）自检通过。
+  - 15 类 × 40 轮训练全部完成（`epochs_completed=40`），总训练耗时 2,199.7 s；无 AMP 跳过；`checkpoint_manifest.json` 冻结 15 个 `last.pt`。
+  - 主结果宏平均 **Image 0.975121 / Pixel 0.968761**；基线 `simplenet_base` 为 0.976336 / 0.974427，差值 **-0.001215 / -0.005667**。逐类表格见 `docs/EXPERIMENT_PLAN.md` 与 `/var/tmp/dl-assignment-runs/simplenet_hard_mining/results.md`。
+  - 消融 `gaussian_smoothing`（sigma 4.0）：carpet +0.0000/+0.0002、bottle +0.0008/+0.0003、screw -0.0064/+0.0023（ΔImage/ΔPixel）。
+  - 产物：每类 `config.resolved.yaml`、`env.json`、`train.csv`、`train_summary.json`、`checkpoints/last.pt`、`prediction_index.csv`、`maps/`、`metrics.json`；汇总 `results.csv`、`summary.json`、`results.md`。
+- 检查结果：15 个 `metrics.json` 均 `status=COMPLETED`，测试样本合计 467 正常 + 1,258 异常；宏平均由未舍入逐类值直接计算。训练配置哈希与基线不同（仅损失相关字段），`model`/`data`/`eval` 段与基线一致。
+- 配置变更及理由：无（锁定后未修改任何 `.py`、`configs/simplenet_hard_mining.yaml`、`metrics.py` 或依赖）。
+- 依赖变更：无。
+- Git 提交：见本分支后续文档提交。
+- 阻塞/风险：结果为单一种子（42）下 $r=0.1,w=0.3$ 的一次性结果，未做超参搜索（锁定后禁止）；负结果如实记录，未据此修改主方法或基线。
+- 下一项：可选在历史审查后按需补充图表/案例（P8），或由学生决定是否以新预算另起实验。
+
 ## P-hard-mining — SimpleNet 困难样本损失融合（2026-12-09，`feat/simplenet-hard-mining`）
 
-- 状态：IN_PROGRESS（代码与单元测试完成；正式训练/评测 NOT_RUN，等待学生确认计划）
+- 状态：DONE（代码、单元测试与正式流程均已完成；正式结果见上节）。
 - 分支：从 `feat/simplenet` 的 `d810053` 创建 `feat/simplenet-hard-mining`。
 - 修改文件：`simplenet/losses.py`、`simplenet/config.py`、`simplenet/trainer.py`、
   `configs/simplenet_hard_mining.yaml`、`tests/test_simplenet_loss_and_map.py`、

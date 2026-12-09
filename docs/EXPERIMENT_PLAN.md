@@ -1,6 +1,6 @@
 # 实验计划与锁定记录
 
-## SimpleNet 困难样本损失融合实验（`feat/simplenet-hard-mining` 分支，状态：PLANNED / NOT_RUN）
+## SimpleNet 困难样本损失融合实验（`feat/simplenet-hard-mining` 分支，状态：COMPLETED）
 
 - **实验 ID**：`simplenet_hard_mining`（配置文件 `configs/simplenet_hard_mining.yaml`）。本分支从 `feat/simplenet` 的 `d810053` 创建，其余字段与已锁定的 `simplenet_base`（`configs/simplenet.yaml`）完全一致，只改动损失函数与对应训练配置，便于逐类对照。
 - **研究问题**：在线困难正常样本挖掘（Top-K）能否压低正常图像的高异常分数峰值，同时不损害真实异常的召回？
@@ -12,7 +12,54 @@
 - **初始配置**：$r=0.1$、$w=0.3$、margin 沿用 $th^+=0.5, th^-=-0.5$。相对原始 SimpleNet 每个正常特征 $1/N$ 的权重，被选中困难样本获得 $(1-w)+w/r = 3.7$ 倍，其余样本为 $1-w=0.7$ 倍（忽略 $K=\lceil rN\rceil$ 的取整；batch 16、40×40 特征时 $N=25600$、$K=2560$）。该设置尚未经过正式训练与测试验证，不是已确认的结论。
 - **保持不变的组件**：冻结 `wide_resnet50_2` 骨干、局部邻域聚合、`FeatureAdapter`、`Discriminator`、伪异常噪声生成、推理评分与后处理。`model`、`data`、`eval` 段与基线一致，只影响 `train` 段的训练配置哈希。
 - **防泄漏要求**：$r$、$w$ 及其它超参必须在任何真实测试推理前锁定；锁定后不得依据测试 AUROC 或热图调整。正式执行需先完成 `plan` → 学生确认 → `lock --confirm-plan` → `train` → `seal-checkpoints` → `evaluate` → `ablation` → `simplenet_summarize`。
-- **目前实际状态**：仅完成代码修改、配置与 CPU 单元测试（损失数学、Top-K 选择、配置校验、1 epoch fixture 训练日志）；**尚未运行任何正式训练或真实测试集推理**，本实验没有可报告的结果数字。预期收益与风险（如判别边界变化可能降低微小异常召回）均属待验证假设。
+- **目前实际状态**：2026-12-09 在 `cb5a25a` 上完成 `plan` → `lock --confirm-plan` → 15 类正式训练（40 轮）→ `seal-checkpoints` → 15 类子进程课程指标评测 → `gaussian_smoothing` 消融 → `simplenet_summarize`；`lock_check_error: null`。产物位于 `/var/tmp/dl-assignment-runs/simplenet_hard_mining`（11 GiB，`raw_maps_retained: true`）。
+
+### 锁定配置（实际执行）
+
+- `training_config_sha256 = a13ecdf6a8a6082a2d1dead647a0b7bdf143c239805dbb6e27d050be15ef553d`；消融 `gaussian_smoothing` 的 `ablation_config_sha256 = bf68dea426059e74b2cf1e4a3eb187bfff3514ffdadcc25feb3cab992087ef59`。训练配置哈希与基线 `simplenet.yaml` 不同（基线上为 `6a0bfdb9…`），消融定义与基线相同。
+- 损失融合：$r=0.1$、$w=0.3$。其余训练/模型/数据/评测字段与 `simplenet_base` 一致：`wide_resnet50_2` ImageNet 冻结骨干、`320×320`、40 epochs、batch 16、`drop_last=true`、AdamW（Adapter `1e-4`、Discriminator `2e-4`）、余弦退火至 `1e-6`、AMP、`checkpoint_rule=last_epoch`、`gaussian_sigma=0.0`、`image_score=max_after_restore`。
+- 训练：15 类共 2,199.7 s（约 36.7 分钟，逐类串行、CUDA AMP）；每类 40/40 轮完成，无 AMP 跳过；checkpoint 清单冻结 15 个 `last.pt`（epoch 40，`completed=true`）。
+
+### 主结果（真实产物，6 位小数；报告统一 4 位并先平均后舍入）
+
+| 类别 | 训练图 | 正常测试 | 异常测试 | Image AUROC | Pixel AUROC | ΔImage vs 基线 | ΔPixel vs 基线 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| carpet | 280 | 28 | 89 | 0.991172 | 0.978038 | -0.000000 | -0.000779 |
+| grid | 264 | 21 | 57 | 0.995823 | 0.980068 | -0.000835 | -0.002666 |
+| leather | 245 | 32 | 92 | 1.000000 | 0.990073 | +0.000000 | -0.000126 |
+| tile | 230 | 33 | 84 | 1.000000 | 0.940118 | +0.000000 | -0.002283 |
+| wood | 247 | 19 | 60 | 0.989474 | 0.938849 | -0.000000 | -0.000346 |
+| bottle | 209 | 20 | 63 | 0.999206 | 0.977296 | +0.000000 | -0.002766 |
+| cable | 224 | 58 | 92 | 0.972826 | 0.964335 | -0.011432 | -0.010035 |
+| capsule | 219 | 23 | 109 | 0.961707 | 0.985142 | -0.007978 | -0.002844 |
+| hazelnut | 391 | 40 | 70 | 0.999643 | 0.980186 | -0.000357 | -0.001953 |
+| metal_nut | 220 | 22 | 93 | 0.997067 | 0.987416 | -0.001467 | -0.002313 |
+| pill | 267 | 26 | 141 | 0.958811 | 0.971687 | -0.000545 | -0.008042 |
+| screw | 320 | 41 | 119 | 0.892396 | 0.968217 | -0.011273 | -0.013080 |
+| toothbrush | 60 | 12 | 30 | 0.877778 | 0.935666 | +0.016667 | -0.033763 |
+| transistor | 213 | 60 | 40 | 0.999583 | 0.953403 | +0.000833 | -0.002184 |
+| zipper | 240 | 32 | 119 | 0.991334 | 0.980915 | -0.001838 | -0.001817 |
+| **宏平均 (15)** | 3629 | 467 | 1258 | **0.975121** | **0.968761** | **-0.001215** | **-0.005667** |
+
+- 基线为已锁定的 `simplenet_base` 15 类结果（Image 0.976336 / Pixel 0.974427，见下文表格），差值 = 本实验 − 基线。
+- 观察事实：宏平均 Image AUROC 下降 0.0012，Pixel AUROC 下降 0.0057；15 类中 Image 有 3 类提升（toothbrush +0.0167、transistor +0.0008、bottle/leather/tile 持平），12 类持平或下降；Pixel 仅 1 类约持平（leather），其余 14 类下降，toothbrush（-0.0338）、screw（-0.0131）、cable（-0.0100）最明显。在该单一种子、单个 $(r,w)$ 设置下，未观察到困难样本挖掘带来整体收益，而像素级定位普遍略有退化。
+- 该结论只适用于所锁定的 $r=0.1,w=0.3$ 与 40 轮预算，不能推出“困难样本挖掘无效”的一般性结论；也未调整 $r$/$w$ 做网格搜索（锁定后不得依据测试结果调参）。
+
+### 消融：`gaussian_smoothing`（复用本实验 checkpoint，仅推理端 `gaussian_sigma: 0.0 → 4.0`）
+
+| 类别 | Sigma | Image AUROC | ΔImage | Pixel AUROC | ΔPixel |
+|---|---:|---:|---:|---:|---:|
+| carpet | 4.0 | 0.991172 | +0.0000 | 0.978244 | +0.0002 |
+| bottle | 4.0 | 1.000000 | +0.0008 | 0.977617 | +0.0003 |
+| screw | 4.0 | 0.886042 | -0.0064 | 0.970496 | +0.0023 |
+
+- 消融只覆盖预先登记的三类；子集均值不能与 15 类宏平均直接比较。
+- 平滑对 Pixel AUROC 三类均略微提升，Image AUROC 在 screw 上下降 0.0064，说明后处理平滑对图像级峰值分数有抑制；这与基线实验中同一消融的方向一致（carpet/bottle 微升、screw Image 下降）。
+
+### 资源与产物
+
+- 评测：15 类推理合计 69.5 s，课程 `pixel_auroc` 子进程合计 413.0 s；消融 13.5 s + 88.1 s。每类像素数据在独立子进程内计算后释放。
+- 目录：每类含 `config.resolved.yaml`、`env.json`、`train.csv`、`train_summary.json`、`checkpoints/last.pt`、`prediction_index.csv`、`maps/`、`metrics.json`、`subprocess/`；汇总 `results.csv`、`summary.json`、`results.md`。原始 `.npy` 异常图保留（`raw_maps_retained: true`），共占 11 GiB。
 
 ---
 
