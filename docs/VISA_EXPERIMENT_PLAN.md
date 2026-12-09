@@ -28,3 +28,11 @@
 数据包已下载至被 Git 忽略的 `datasets/visa/`，本机 SHA-256 `2eb8690c803ab37de0324772964100169ec8ba1fa3f7e94291c9ca673f40f362`（不是官方校验值）；官方 `1cls.csv` 哈希 `a48557e6033318cb90556f706196bc9d247a776a23ea51aecee5a80dd0332995` 已在运行时核验。只读扫描 tar 目录（不解压）统计：训练图 8,659 张约 1.42 GiB、测试图 2,162 张约 0.36 GiB、mask 1,200 张（体积极小）。当前只提取了 candle 的 900 张正常训练图；正式流程需要更多类别的正常训练图，测试阶段在冻结后提取。
 
 官方 CSV 训练行统计：12 类每轮合计 537 steps（batch 16、drop_last），40 epochs 每方法约 21,480 steps，两方法约 42,960 steps。candle 1 epoch smoke（56 steps）计时约 7.2 秒；正常图 40 epoch 收敛 pilot 的实际耗时见 `PROGRESS.md`。正式锁定的 `--runs-dir`、磁盘配额、原尺寸地图保留/归档策略与 AUROC 内存仍需在 student 确认前按真实数据重算；`/media/nyans/OS` 为只读，不可作为输出目录。正式锁定、训练与测试评价：`NOT_RUN`。
+
+## 锁定记录（2026-12-10，学生确认后）
+
+- 学生确认推进两组锁定与 12 类训练，且不长期保留原始异常图。
+- 锁定前固定（非测试表现调参）：`eval.save_raw_maps: false`、`train.save_every: 40`（每类仅 `last.pt` 与 `epoch_040.pt`）。估算两方法 checkpoint 约 2.3–7.6 GiB；正式产物写入仓库内 `runs/`，`/media/nyans/OS` 只读不可用。
+- 已锁定：`simplenet_visa_base`（`training_config_sha256 = e81c2ed0…`）与 `simplenet_visa_multinoise`（`3418e921…`），各自记录 `dataset=visa`、12 类清单与官方划分指纹 `a48557e6…`。锁定文件冻结了源码快照；训练期间不得修改 `simplenet/`、`stfpm/`、`scripts/` 下的 `.py` 或 `metrics.py`。
+- 数据：12 类正常训练图已按 `--stage train` 解包至 `datasets/visa/`（8,659 张，约 1.42 GiB，Git 忽略）；测试图与 mask 尚未解包，须在两组 checkpoint 冻结后按 `--stage test` 提取并评价。
+- 训练状态见 `PROGRESS.md`；测试集评价与 12 类汇总在两组训练和冻结完成后执行。
