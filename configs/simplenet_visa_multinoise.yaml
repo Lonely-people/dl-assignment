@@ -1,5 +1,6 @@
-# VisA 配置草案：现有驱动固定 MVTec 类别，不可用于正式运行；需先完成 VisA 适配。
-dataset: visa  # 故意使旧解析器拒绝，直至 VisA 适配完成
+# VisA 补充实验配置（草案，未锁定）：12 类独立训练，不复用 MVTec 结果。
+# 变体噪声设置 mix_noise=3；与 simplenet_visa_base.yaml 构成单因素对照。
+dataset: visa
 
 experiment:
   name: simplenet_visa_multinoise

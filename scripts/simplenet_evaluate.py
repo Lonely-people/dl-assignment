@@ -9,7 +9,6 @@ from pathlib import Path
 from simplenet.config import ConfigError, load_config
 from simplenet.evaluator import evaluate_category
 from simplenet.locking import LockError, verify_checkpoint_manifest, verify_lock
-from stfpm.constants import CATEGORIES
 from stfpm.data import DataError
 from stfpm.evaluator import EvaluationError
 
@@ -24,7 +23,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--config", default=str(DEFAULT_CONFIG))
     parser.add_argument("--data-root", required=True)
-    parser.add_argument("--category", choices=CATEGORIES)
+    parser.add_argument("--category")
     parser.add_argument("--all", action="store_true", help="依次评测全部类别（互斥）")
     parser.add_argument("--experiment-id", required=True)
     parser.add_argument("--runs-dir", default=str(DEFAULT_RUNS_DIR))
@@ -50,7 +49,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"参数错误：{exc}", file=sys.stderr)
         return 2
 
-    categories = CATEGORIES if args.all else (args.category,)
+    categories = config.categories if args.all else (args.category,)
+    if args.category is not None and args.category not in config.categories:
+        print(f"错误：数据集 {config.dataset} 没有类别 {args.category!r}；可选 {list(config.categories)}", file=sys.stderr)
+        return 2
     runs_dir = Path(args.runs_dir)
     experiment_dir = runs_dir / args.experiment_id
     try:

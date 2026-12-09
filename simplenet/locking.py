@@ -14,10 +14,10 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from stfpm.constants import CATEGORIES
 from stfpm.utils import sha256_file, write_json
 
 from .config import Config
+from .constants import DATASET_CATEGORIES
 from .model import RANDOM_BACKBONE_SOURCE
 
 LOCK_FILENAME = "experiment_lock.json"
@@ -59,10 +59,17 @@ def source_sha256(repo_root: Path) -> str:
     return digest.hexdigest()
 
 
-def build_lock_payload(config: Config, repo_root: Path, *, include_ablations: bool = True) -> dict[str, Any]:
+def build_lock_payload(
+    config: Config,
+    repo_root: Path,
+    *,
+    include_ablations: bool = True,
+    data_fingerprint: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "lock_version": LOCK_VERSION,
         "method": "SimpleNet",
+        "dataset": config.dataset,
         "experiment_id": config.name,
         "seed": config.seed,
         "training_config_sha256": config.training_config_sha256,
@@ -71,7 +78,8 @@ def build_lock_payload(config: Config, repo_root: Path, *, include_ablations: bo
         "metrics_path": str((repo_root / "metrics.py").resolve()),
         "source_sha256": source_sha256(repo_root),
         "git": git_revision(repo_root),
-        "categories": list(CATEGORIES),
+        "categories": list(DATASET_CATEGORIES[config.dataset]),
+        "data_fingerprint": data_fingerprint or {},
         "checkpoint_rule": config.train["checkpoint_rule"],
         "epochs": config.train["epochs"],
         "eval_rule": config.eval,
@@ -88,12 +96,18 @@ def build_lock_payload(config: Config, repo_root: Path, *, include_ablations: bo
     return payload
 
 
-def write_lock(config: Config, repo_root: Path, experiment_dir: Path) -> Path:
+def write_lock(
+    config: Config,
+    repo_root: Path,
+    experiment_dir: Path,
+    *,
+    data_fingerprint: dict[str, Any] | None = None,
+) -> Path:
     target = experiment_dir / LOCK_FILENAME
     if target.exists():
         raise LockError(f"已存在锁定文件，拒绝覆盖：{target}")
     experiment_dir.mkdir(parents=True, exist_ok=True)
-    payload = build_lock_payload(config, repo_root)
+    payload = build_lock_payload(config, repo_root, data_fingerprint=data_fingerprint)
     write_json(target, payload)
     return target
 
@@ -116,6 +130,10 @@ def verify_lock(
     lock = load_lock(experiment_dir)
     if lock.get("method") != "SimpleNet":
         raise LockError(f"锁定方法 {lock.get('method')!r} != 'SimpleNet'")
+    if lock.get("dataset", "mvtec") != config.dataset:
+        raise LockError(
+            f"锁定数据集 {lock.get('dataset', 'mvtec')!r} != 当前数据集 {config.dataset!r}"
+        )
     if lock.get("experiment_id") != config.name:
         raise LockError(f"锁定实验 {lock.get('experiment_id')!r} != 当前实验 {config.name!r}")
     if lock.get("training_config_sha256") != config.training_config_sha256:
@@ -161,6 +179,11 @@ def seal_checkpoints(
         payload = load_checkpoint(checkpoint_path, require_completed=True)
         if payload.get("method") != "SimpleNet":
             raise LockError(f"{category}: checkpoint 方法 {payload.get('method')!r} != 'SimpleNet'")
+        if payload.get("dataset", "mvtec") != config.dataset:
+            raise LockError(
+                f"{category}: checkpoint 数据集 {payload.get('dataset', 'mvtec')!r} "
+                f"!= 锁定数据集 {config.dataset!r}"
+            )
         if payload.get("experiment_id") != config.name:
             raise LockError(
                 f"{category}: checkpoint 实验 {payload.get('experiment_id')!r} != {config.name!r}"
@@ -199,6 +222,10 @@ def verify_checkpoint_identity(
 ) -> None:
     if checkpoint.get("method") != "SimpleNet":
         raise LockError(f"checkpoint 方法 {checkpoint.get('method')!r} != 'SimpleNet'")
+    if checkpoint.get("dataset", "mvtec") != config.dataset:
+        raise LockError(
+            f"checkpoint 数据集 {checkpoint.get('dataset', 'mvtec')!r} != 当前数据集 {config.dataset!r}"
+        )
     if checkpoint.get("category") != category:
         raise LockError(f"checkpoint 类别 {checkpoint.get('category')!r} != {category!r}")
     if checkpoint.get("experiment_id") != config.name:

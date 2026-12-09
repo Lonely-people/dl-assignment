@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from simplenet.constants import DATASET_CATEGORIES
 from stfpm.constants import CATEGORIES
 from stfpm.utils import sha256_file, write_json
 
@@ -26,6 +27,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--experiment-id", required=True)
     parser.add_argument("--runs-dir", default=str(DEFAULT_RUNS_DIR))
+    parser.add_argument(
+        "--dataset",
+        choices=sorted(DATASET_CATEGORIES),
+        default="mvtec",
+        help="数据集身份；决定类别清单与宏平均范围（默认 MVTec 15 类）",
+    )
     parser.add_argument(
         "--no-lock-check",
         action="store_true",
@@ -52,10 +59,12 @@ def _load_metrics(run_dir: Path, *, category: str) -> dict[str, Any]:
     return payload
 
 
-def collect_baseline(experiment_dir: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def collect_baseline(
+    experiment_dir: Path, categories: tuple[str, ...] = CATEGORIES
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     missing: list[str] = []
-    for category in CATEGORIES:
+    for category in categories:
         try:
             payload = _load_metrics(experiment_dir / category, category=category)
         except (FileNotFoundError, ValueError) as exc:
@@ -76,13 +85,15 @@ def collect_baseline(experiment_dir: Path) -> tuple[list[dict[str, Any]], dict[s
     return rows, {"status": "COMPLETED"}
 
 
-def collect_ablations(experiment_dir: Path) -> list[dict[str, Any]]:
+def collect_ablations(
+    experiment_dir: Path, categories: tuple[str, ...] = CATEGORIES
+) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
     ablation_root = experiment_dir / "ablations"
     if not ablation_root.is_dir():
         return results
     for ablation_dir in sorted(p for p in ablation_root.iterdir() if p.is_dir()):
-        for category in CATEGORIES:
+        for category in categories:
             cat_dir = ablation_dir / category
             if not (cat_dir / "metrics.json").is_file():
                 continue
@@ -125,16 +136,23 @@ def failure_reason(experiment_dir: Path, *, check_lock: bool) -> str | None:
 
 
 def build_summary(
-    experiment_dir: Path, *, check_lock: bool = True
+    experiment_dir: Path,
+    *,
+    check_lock: bool = True,
+    categories: tuple[str, ...] = CATEGORIES,
+    dataset: str = "mvtec",
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    rows, baseline_status = collect_baseline(experiment_dir)
-    raw_maps = experiment_dir / "bottle" / "maps"
+    rows, baseline_status = collect_baseline(experiment_dir, categories)
+    # 任一类别仍保留原尺寸地图即视为保留；全部归档时记录为 false。
+    raw_maps_retained = any((experiment_dir / category / "maps").is_dir() for category in categories)
     summary: dict[str, Any] = {
         "experiment_id": experiment_dir.name,
         "method": "SimpleNet",
+        "dataset": dataset,
         "categories_completed": len(rows),
+        "categories_total": len(categories),
         "status": baseline_status["status"],
-        "raw_maps_retained": raw_maps.is_dir(),
+        "raw_maps_retained": raw_maps_retained,
         "raw_maps_archive": None,
         "baseline": {
             "image_auroc": None,
@@ -143,8 +161,8 @@ def build_summary(
         },
     }
     if baseline_status["status"] == "COMPLETED":
-        image_macro = macro(rows, "image_auroc")
-        pixel_macro = macro(rows, "pixel_auroc")
+        image_macro = macro(rows, "image_auroc", categories)
+        pixel_macro = macro(rows, "pixel_auroc", categories)
         summary["baseline"] = {
             "image_auroc": image_macro,
             "pixel_auroc": pixel_macro,
@@ -154,7 +172,7 @@ def build_summary(
     else:
         summary["reason"] = baseline_status["reason"]
 
-    ablations = collect_ablations(experiment_dir)
+    ablations = collect_ablations(experiment_dir, categories)
     for entry in ablations:
         entry["image_auroc_4dp"] = _fmt(entry["image_auroc"])
         entry["pixel_auroc_4dp"] = _fmt(entry["pixel_auroc"])
@@ -189,7 +207,8 @@ def results_markdown(rows: list[dict[str, Any]], summary: dict[str, Any]) -> str
         "# SimpleNet 主结果与消融",
         "",
         f"- 实验：`{summary['experiment_id']}`",
-        f"- 状态：**{summary['status']}**（完成 {summary['categories_completed']}/15 类）",
+        f"- 数据集：`{summary['dataset']}`",
+        f"- 状态：**{summary['status']}**（完成 {summary['categories_completed']}/{summary['categories_total']} 类）",
         f"- 原始异常图保留：`{summary['raw_maps_retained']}`，归档路径：`{summary['raw_maps_archive']}`",
     ]
     if summary["lock_check_error"]:
@@ -209,11 +228,14 @@ def results_markdown(rows: list[dict[str, Any]], summary: dict[str, Any]) -> str
         )
     if summary["status"] == "COMPLETED":
         lines.append(
-            f"| SimpleNet | Macro (15) | **{summary['baseline']['image_auroc_4dp']}** "
+            f"| SimpleNet | Macro ({summary['categories_total']}) "
+            f"| **{summary['baseline']['image_auroc_4dp']}** "
             f"| **{summary['baseline']['pixel_auroc_4dp']}** |"
         )
     else:
-        lines.append("| SimpleNet | Macro (15) | INCOMPLETE | INCOMPLETE |")
+        lines.append(
+            f"| SimpleNet | Macro ({summary['categories_total']}) | INCOMPLETE | INCOMPLETE |"
+        )
     if summary["ablations"]:
         lines += [
             "",
@@ -241,7 +263,13 @@ def main(argv: list[str] | None = None) -> int:
     if not experiment_dir.is_dir():
         print(f"错误：实验目录不存在 {experiment_dir}", file=sys.stderr)
         return 2
-    summary, rows = build_summary(experiment_dir, check_lock=not args.no_lock_check)
+    categories = DATASET_CATEGORIES[args.dataset]
+    summary, rows = build_summary(
+        experiment_dir,
+        check_lock=not args.no_lock_check,
+        categories=categories,
+        dataset=args.dataset,
+    )
     if summary["lock_check_error"]:
         print(f"锁定校验失败：{summary['lock_check_error']}", file=sys.stderr)
         return 2
@@ -255,7 +283,11 @@ def main(argv: list[str] | None = None) -> int:
             f"消融 {len({e['ablation'] for e in summary['ablations']})} 项"
         )
     else:
-        print(f"主结果 INCOMPLETE：完成 {summary['categories_completed']}/15 类", file=sys.stderr)
+        print(
+            f"主结果 INCOMPLETE：完成 {summary['categories_completed']}/"
+            f"{summary['categories_total']} 类",
+            file=sys.stderr,
+        )
     return 0
 
 

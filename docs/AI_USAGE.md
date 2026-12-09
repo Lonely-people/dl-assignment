@@ -18,3 +18,6 @@ Codex 检查了数据与代码的官方许可、现有脚本兼容性，编写�
 ## 2026-12-10：VisA 训练数据与 smoke
 
 Codex 实现正常训练图读取、人工 fixture 评测读取、训练图提取和 smoke 入口，运行自动化测试及实际正常图短训练；正式实验代码仍需完成和审查。
+## 2026-12-10：VisA 正式流水线适配与 normal-image pilot
+
+Claude Code（在 `codex/simplenet-optimize` 分支）协助将 `simplenet` 端到端改造为数据集感知：顶层 `dataset` 字段、12 类 VisA 常量与数据分派、按阶段数据提取、锁定/清单/恢复/评测的数据集身份门禁、12 类汇总，并补人工 fixture 测试与 VisA 正常图 smoke/pilot。未读取或使用 VisA 测试图像与 mask 调参；正式锁定、双组训练与评测仍未运行，需学生审阅后再决定。

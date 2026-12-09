@@ -81,11 +81,11 @@ def collect_baseline(experiment_dir: Path) -> tuple[list[dict[str, Any]], dict[s
     return rows, {"status": "COMPLETED"}
 
 
-def macro(rows: list[dict[str, Any]], key: str) -> float:
-    """等权平均：只接受完整 15 类，且在未舍入值上计算。"""
-    if len(rows) != len(CATEGORIES) or {row["category"] for row in rows} != set(CATEGORIES):
-        raise ValueError("只有完整 15 类才能计算宏平均")
-    return sum(row[key] for row in rows) / len(CATEGORIES)
+def macro(rows: list[dict[str, Any]], key: str, categories=CATEGORIES) -> float:
+    """等权平均：只接受完整类别集合，且在未舍入值上计算。"""
+    if len(rows) != len(categories) or {row["category"] for row in rows} != set(categories):
+        raise ValueError(f"只有完整 {len(categories)} 类才能计算宏平均")
+    return sum(row[key] for row in rows) / len(categories)
 
 
 def collect_ablations(experiment_dir: Path) -> list[dict[str, Any]]:

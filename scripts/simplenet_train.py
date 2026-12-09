@@ -16,7 +16,6 @@ import torch
 from simplenet.config import ConfigError, dump_resolved, load_config
 from simplenet.locking import LockError, verify_lock
 from simplenet.trainer import TrainingError, train_category
-from stfpm.constants import CATEGORIES
 from stfpm.data import DataError
 from stfpm.utils import collect_env, write_json
 
@@ -31,7 +30,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--config", default=str(DEFAULT_CONFIG))
     parser.add_argument("--data-root", required=True)
-    parser.add_argument("--category", choices=CATEGORIES)
+    parser.add_argument("--category")
     parser.add_argument("--all", action="store_true", help="依次训练全部类别（与 --category 互斥）")
     parser.add_argument("--experiment-id", required=True)
     parser.add_argument("--runs-dir", default=str(DEFAULT_RUNS_DIR))
@@ -67,7 +66,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"配置错误：{exc}", file=sys.stderr)
         return 2
 
-    categories = CATEGORIES if args.all else (args.category,)
+    categories = config.categories if args.all else (args.category,)
+    if args.category is not None and args.category not in config.categories:
+        print(f"错误：数据集 {config.dataset} 没有类别 {args.category!r}；可选 {list(config.categories)}", file=sys.stderr)
+        return 2
     runs_dir = Path(args.runs_dir)
     if args.locked:
         if args.smoke:

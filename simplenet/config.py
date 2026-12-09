@@ -20,6 +20,8 @@ import yaml
 
 from stfpm.constants import CATEGORIES, IMAGENET_MEAN, IMAGENET_STD, LAYERS
 
+from .constants import DATASET_CATEGORIES, DATASETS
+
 _EXPERIMENT_KEYS = {"name", "seed"}
 _DATA_KEYS = {
     "image_size",
@@ -315,7 +317,9 @@ def _validate_eval(section: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _validate_ablation_entry(entry: Any, index: int) -> dict[str, Any]:
+def _validate_ablation_entry(
+    entry: Any, index: int, allowed_categories: tuple[str, ...]
+) -> dict[str, Any]:
     where = f"ablation[{index}]"
     if not isinstance(entry, dict):
         raise ConfigError(f"{where} 必须是映射。")
@@ -333,7 +337,7 @@ def _validate_ablation_entry(entry: Any, index: int) -> dict[str, Any]:
         raise ConfigError(f"{where}.categories 必须是非空类别列表，收到 {categories!r}")
     if len(set(categories)) != len(categories):
         raise ConfigError(f"{where}.categories 存在重复：{categories!r}")
-    unknown_categories = set(categories) - set(CATEGORIES)
+    unknown_categories = set(categories) - set(allowed_categories)
     if unknown_categories:
         raise ConfigError(f"{where}.categories 含未知类别 {sorted(unknown_categories)}")
     gaussian_sigma = _require_number(entry["gaussian_sigma"], f"{where}.gaussian_sigma")
@@ -348,11 +352,13 @@ def _validate_ablation_entry(entry: Any, index: int) -> dict[str, Any]:
     }
 
 
-def _validate_ablations(raw: Any) -> list[dict[str, Any]]:
+def _validate_ablations(raw: Any, allowed_categories: tuple[str, ...]) -> list[dict[str, Any]]:
     if raw is None:
         return []
     entries = raw if isinstance(raw, list) else [raw]
-    validated = [_validate_ablation_entry(entry, i) for i, entry in enumerate(entries)]
+    validated = [
+        _validate_ablation_entry(entry, i, allowed_categories) for i, entry in enumerate(entries)
+    ]
     names = [entry["name"] for entry in validated]
     if len(set(names)) != len(names):
         raise ConfigError(f"ablation 名称重复：{names}")
@@ -399,6 +405,14 @@ class Config:
         return tuple(_thaw(entry) for entry in self._payload["ablations"])
 
     @property
+    def dataset(self) -> str:
+        return str(self._payload["dataset"])
+
+    @property
+    def categories(self) -> tuple[str, ...]:
+        return DATASET_CATEGORIES[self.dataset]
+
+    @property
     def name(self) -> str:
         return self.experiment["name"]
 
@@ -432,6 +446,7 @@ class Config:
         lr = self.train["learning_rate"]
         disc_lr = lr * self.train["discriminator_lr_mult"]
         return {
+            "dataset": self.dataset,
             "experiment": self.experiment,
             "data": self.data,
             "model": self.model,
@@ -465,25 +480,36 @@ class Config:
         }
 
 
+def _validate_dataset(raw: Mapping[str, Any]) -> str:
+    # ``dataset`` 为可选顶层字段：缺省视为 MVTec AD，保持既有实验的配置哈希不变。
+    value = raw.get("dataset", "mvtec")
+    return _require_choice(value, DATASETS, "dataset")
+
+
 def validate_config(raw: Mapping[str, Any]) -> Config:
     if not isinstance(raw, Mapping):
         raise ConfigError("配置根节点必须是映射。")
-    allowed_top = {"experiment", "data", "model", "train", "eval", "ablation"}
+    allowed_top = {"dataset", "experiment", "data", "model", "train", "eval", "ablation"}
     unknown = set(raw) - allowed_top
     if unknown:
         raise ConfigError(f"配置顶层存在未知段：{sorted(unknown)}")
+    dataset = _validate_dataset(raw)
+    categories = DATASET_CATEGORIES[dataset]
     experiment = _validate_experiment(_require_section(raw, "experiment", _EXPERIMENT_KEYS))
     data = _validate_data(_require_section(raw, "data", _DATA_KEYS))
     model = _validate_model(_require_section(raw, "model", _MODEL_KEYS, optional=_OPTIONAL_MODEL_KEYS))
     train = _validate_train(_require_section(raw, "train", _TRAIN_KEYS))
     eval_section = _validate_eval(_require_section(raw, "eval", _EVAL_KEYS))
-    ablations = _validate_ablations(raw.get("ablation"))
-    training_hash = _sha256(
-        _canonical({"seed": experiment["seed"], "data": data, "model": model, "train": train})
-    )
+    ablations = _validate_ablations(raw.get("ablation"), categories)
+    hash_payload = {"seed": experiment["seed"], "data": data, "model": model, "train": train}
+    # 仅非默认数据集写入训练哈希：保持既有 MVTec 实验的 training_config_sha256 不变。
+    if dataset != "mvtec":
+        hash_payload["dataset"] = dataset
+    training_hash = _sha256(_canonical(hash_payload))
     return Config(
         _payload=_freeze(
             {
+                "dataset": dataset,
                 "experiment": experiment,
                 "data": data,
                 "model": model,
@@ -497,7 +523,6 @@ def validate_config(raw: Mapping[str, Any]) -> Config:
 
 
 _ALLOWED_OVERRIDE_ROOTS = {"experiment", "data", "model", "train", "eval", "ablation"}
-
 
 def _parse_override(override: str) -> tuple[list[str], Any]:
     if "=" not in override:

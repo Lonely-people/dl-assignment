@@ -9,6 +9,7 @@ from pathlib import Path
 import yaml
 
 from simplenet.config import ConfigError, dump_resolved, load_config
+from simplenet.datasets import dataset_fingerprint, require_official_visa_split
 from simplenet.locking import (
     LockError,
     seal_checkpoints,
@@ -17,7 +18,6 @@ from simplenet.locking import (
     write_lock,
 )
 from simplenet.trainer import TrainingError, train_category
-from stfpm.constants import CATEGORIES
 from stfpm.data import DataError
 from stfpm.evaluator import EvaluationError
 from stfpm.utils import collect_env, sha256_file, write_json
@@ -47,14 +47,16 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def stage_plan(config, experiment_dir: Path) -> int:
+def stage_plan(config, experiment_dir: Path, data_root: str) -> int:
     experiment_dir.mkdir(parents=True, exist_ok=True)
     plan = {
         "method": "SimpleNet",
+        "dataset": config.dataset,
         "experiment_id": config.name,
         "seed": config.seed,
         "training_config_sha256": config.training_config_sha256,
-        "categories": list(CATEGORIES),
+        "data_fingerprint": dataset_fingerprint(config, data_root),
+        "categories": list(config.categories),
         "model": config.model,
         "epochs": config.train["epochs"],
         "batch_size": config.train["batch_size"],
@@ -76,13 +78,15 @@ def stage_plan(config, experiment_dir: Path) -> int:
     return 0
 
 
-def stage_lock(config, experiment_dir: Path, *, confirmed: bool) -> int:
+def stage_lock(config, experiment_dir: Path, data_root: str, *, confirmed: bool) -> int:
     if not confirmed:
         print("错误：lock 阶段需要 --confirm-plan（学生已确认计划）。", file=sys.stderr)
         return 2
     try:
-        path = write_lock(config, REPO_ROOT, experiment_dir)
-    except LockError as exc:
+        if config.dataset == "visa":
+            require_official_visa_split(data_root)
+        path = write_lock(config, REPO_ROOT, experiment_dir, data_fingerprint=dataset_fingerprint(config, data_root))
+    except (LockError, DataError) as exc:
         print(f"锁定失败：{exc}", file=sys.stderr)
         return 1
     print(f"已锁定：{path}")
@@ -98,7 +102,7 @@ def _train_locked(config, data_root: str, experiment_dir: Path, device, resume: 
         print(f"锁定校验失败：{exc}", file=sys.stderr)
         return 2
     exit_code = 0
-    for category in CATEGORIES:
+    for category in config.categories:
         run_dir = experiment_dir / category
         checkpoint = run_dir / "checkpoints" / "last.pt"
         resume_from = None
@@ -142,7 +146,7 @@ def _evaluate_locked(config, data_root: str, experiment_dir: Path, device) -> in
         print(f"锁定校验失败：{exc}", file=sys.stderr)
         return 2
     exit_code = 0
-    for category in CATEGORIES:
+    for category in config.categories:
         run_dir = experiment_dir / category
         checkpoint = run_dir / "checkpoints" / "last.pt"
         if not checkpoint.exists():
@@ -240,15 +244,15 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     experiment_dir = Path(args.runs_dir) / args.experiment_id
     if args.stage == "plan":
-        return stage_plan(config, experiment_dir)
+        return stage_plan(config, experiment_dir, args.data_root)
     if args.stage == "lock":
-        return stage_lock(config, experiment_dir, confirmed=args.confirm_plan)
+        return stage_lock(config, experiment_dir, args.data_root, confirmed=args.confirm_plan)
     if args.stage == "train":
         return _train_locked(config, args.data_root, experiment_dir, args.device, args.resume)
     if args.stage == "seal-checkpoints":
         try:
             path = seal_checkpoints(
-                experiment_dir, list(CATEGORIES), config=config, repo_root=REPO_ROOT
+                experiment_dir, list(config.categories), config=config, repo_root=REPO_ROOT
             )
         except LockError as exc:
             print(f"冻结失败：{exc}", file=sys.stderr)

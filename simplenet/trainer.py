@@ -17,7 +17,6 @@ from typing import Any
 import torch
 from torch.utils.data import DataLoader
 
-from stfpm.data import MVTecTrainDataset
 from stfpm.trainer import (
     _rewrite_train_csv,
     _rng_state,
@@ -28,6 +27,7 @@ from stfpm.trainer import (
 from stfpm.utils import Timer, cuda_memory_stats, make_generator, seed_worker, set_seed, write_json
 
 from .config import Config
+from .datasets import train_dataset
 from .losses import simplenet_loss
 from .model import SimpleNet, build_simplenet, count_trainable_parameters
 
@@ -101,7 +101,7 @@ def build_optimizer_and_scheduler(
     return optimizer, scheduler
 
 
-def _build_loader(dataset: MVTecTrainDataset, config: Config, generator: torch.Generator) -> DataLoader:
+def _build_loader(dataset, config: Config, generator: torch.Generator) -> DataLoader:
     train = config.train
     return DataLoader(
         dataset,
@@ -152,23 +152,9 @@ def train_category(
         raise TrainingError("可训练参数统计异常")
 
     if dataset_override is not None and not smoke:
-        raise TrainingError("自定义数据入口只支持 smoke，正式训练尚未适配")
-    dataset = dataset_override if dataset_override is not None else MVTecTrainDataset(data_root, category, config.image_size)
-    generator = make_generator(config.seed)
-    loader = _build_loader(dataset, config, generator)
+        raise TrainingError("自定义数据入口只支持 smoke")
 
-    optimizer, scheduler = build_optimizer_and_scheduler(model, config)
-    use_amp = bool(config.train["amp"]) and torch_device.type == "cuda"
-    scaler = torch.amp.GradScaler(torch_device.type, enabled=use_amp)
-
-    total_epochs = config.train["epochs"]
-    batch_size = config.train["batch_size"]
-    drop_last = config.train["drop_last"]
-    n_train = len(dataset)
-    dropped = n_train % batch_size if drop_last else 0
-    th_plus = float(config.train["th_plus"])
-    th_minus = float(config.train["th_minus"])
-
+    # 先校验续跑 checkpoint 的静态身份，再构造数据集：数据集身份不符时不应读取任何数据。
     start_epoch = 0
     resume_payload: dict[str, Any] | None = None
     if resume_from is not None:
@@ -186,6 +172,11 @@ def train_category(
             raise TrainingError(
                 f"checkpoint 实验 {resume_payload.get('experiment_id')!r} != 当前实验 {config.name!r}"
             )
+        saved_dataset = resume_payload.get("dataset", "mvtec")
+        if saved_dataset != config.dataset:
+            raise TrainingError(
+                f"checkpoint 数据集 {saved_dataset!r} != 当前数据集 {config.dataset!r}，拒绝恢复"
+            )
         saved_backbone = resume_payload.get("backbone", {})
         if (
             saved_backbone.get("name") != model.backbone.backbone_name
@@ -195,6 +186,27 @@ def train_category(
         if bool(resume_payload.get("smoke_only", False)) != smoke:
             raise TrainingError("checkpoint 的 smoke 标记与本次运行不一致，拒绝恢复")
 
+    dataset = (
+        dataset_override
+        if dataset_override is not None
+        else train_dataset(config, data_root, category)
+    )
+    generator = make_generator(config.seed)
+    loader = _build_loader(dataset, config, generator)
+
+    optimizer, scheduler = build_optimizer_and_scheduler(model, config)
+    use_amp = bool(config.train["amp"]) and torch_device.type == "cuda"
+    scaler = torch.amp.GradScaler(torch_device.type, enabled=use_amp)
+
+    total_epochs = config.train["epochs"]
+    batch_size = config.train["batch_size"]
+    drop_last = config.train["drop_last"]
+    n_train = len(dataset)
+    dropped = n_train % batch_size if drop_last else 0
+    th_plus = float(config.train["th_plus"])
+    th_minus = float(config.train["th_minus"])
+
+    if resume_payload is not None:
         model.adapter.load_state_dict(
             {k: v.to(torch_device) for k, v in resume_payload["adapter_state_dict"].items()}
         )
@@ -348,6 +360,7 @@ def train_category(
             "format_version": CHECKPOINT_VERSION,
             "method": "SimpleNet",
             "category": category,
+            "dataset": config.dataset,
             "epoch": epochs_completed,
             "completed": completed,
             "smoke_only": smoke,
@@ -388,6 +401,7 @@ def train_category(
     summary = {
         "method": "SimpleNet",
         "category": category,
+        "dataset": config.dataset,
         "epochs_completed": total_epochs,
         "total_epochs": total_epochs,
         "n_train": n_train,

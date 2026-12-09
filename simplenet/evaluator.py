@@ -10,7 +10,7 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
-from stfpm.data import MVTecEvalDataset, collate_eval_batch
+from stfpm.data import collate_eval_batch
 from stfpm.evaluator import (
     CategoryPrediction,
     EvaluationError,
@@ -21,6 +21,7 @@ from stfpm.utils import Timer, cuda_memory_stats, resolve_device, sha256_file, w
 
 from .anomaly_map import restore_and_score, upsample_anomaly_map
 from .config import Config
+from .datasets import eval_dataset
 from .locking import verify_checkpoint_identity
 from .model import BackboneExtractor, SimpleNet, backbone_from_checkpoint, build_simplenet
 
@@ -65,7 +66,7 @@ def build_simplenet_from_checkpoint(
 @torch.inference_mode()
 def predict_category(
     model: SimpleNet,
-    dataset: MVTecEvalDataset,
+    dataset,
     config: Config,
     *,
     device: torch.device,
@@ -145,6 +146,11 @@ def evaluate_category(
         raise EvaluationError(f"无法导入课程 metrics.py：{exc}") from exc
 
     checkpoint = load_checkpoint(checkpoint_path, require_completed=require_completed)
+    saved_dataset = checkpoint.get("dataset", "mvtec")
+    if saved_dataset != config.dataset:
+        raise EvaluationError(
+            f"checkpoint 数据集 {saved_dataset!r} != 当前配置数据集 {config.dataset!r}"
+        )
     verify_checkpoint_identity(checkpoint, config, category)
     torch_device = resolve_device(device)
     eval_config = config.eval
@@ -153,7 +159,7 @@ def evaluate_category(
     model = build_simplenet_from_checkpoint(
         checkpoint, config, category, torch_device, backbone=backbone
     )
-    dataset = MVTecEvalDataset(data_root, category, config.image_size)
+    dataset = eval_dataset(config, data_root, category)
     counts = dataset.counts()
     run_path.mkdir(parents=True, exist_ok=True)
     map_dir = run_path / "maps" if eval_config["save_raw_maps"] else None
@@ -186,6 +192,7 @@ def evaluate_category(
 
     metrics_payload: dict[str, Any] = {
         "method": "SimpleNet",
+        "dataset": config.dataset,
         "category": category,
         "image_auroc": float(result["image_auroc"]),
         "pixel_auroc": float(result["pixel_auroc"]),

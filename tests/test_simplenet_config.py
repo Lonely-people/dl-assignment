@@ -46,20 +46,35 @@ def test_multinoise_changes_only_experiment_name_and_noise_count() -> None:
     assert raw == baseline
 
 
-def test_visa_drafts_fail_closed_and_keep_single_factor() -> None:
+def test_dataset_field_defaults_to_mvtec_and_keeps_hash() -> None:
+    baseline = validate_config(_raw())
+    explicit = _raw()
+    explicit["dataset"] = "mvtec"
+    assert baseline.dataset == "mvtec"
+    assert validate_config(explicit).training_config_sha256 == baseline.training_config_sha256
+
+    unknown = _raw()
+    unknown["dataset"] = "mvtec_ad_2"
+    with pytest.raises(ConfigError, match="dataset"):
+        validate_config(unknown)
+
+
+def test_visa_configs_are_valid_and_keep_single_factor() -> None:
     config_dir = CONFIG_PATH.parent
-    base = yaml.safe_load((config_dir / "simplenet_visa_base.yaml").read_text())
-    variant = yaml.safe_load((config_dir / "simplenet_visa_multinoise.yaml").read_text())
-    for draft in (base, variant):
-        assert draft.pop("dataset") == "visa"
-    for name in ("simplenet_visa_base.yaml", "simplenet_visa_multinoise.yaml"):
-        with pytest.raises(ConfigError, match="顶层"):
-            load_config(str(config_dir / name))
-    assert validate_config(base).model["mix_noise"] == 1
-    assert validate_config(variant).model["mix_noise"] == 3
-    variant["experiment"]["name"] = base["experiment"]["name"]
-    variant["model"]["mix_noise"] = base["model"]["mix_noise"]
-    assert variant == base
+    base = load_config(str(config_dir / "simplenet_visa_base.yaml"))
+    variant = load_config(str(config_dir / "simplenet_visa_multinoise.yaml"))
+    assert base.dataset == "visa" and variant.dataset == "visa"
+    assert len(base.categories) == 12 and "candle" in base.categories
+    assert base.model["mix_noise"] == 1
+    assert variant.model["mix_noise"] == 3
+    # 数据集身份写入训练哈希：VisA 与 MVTec 不可共用锁定/checkpoint。
+    assert base.training_config_sha256 != variant.training_config_sha256
+    assert base.training_config_sha256 != load_config(str(CONFIG_PATH)).training_config_sha256
+    raw_base = yaml.safe_load((config_dir / "simplenet_visa_base.yaml").read_text())
+    raw_variant = yaml.safe_load((config_dir / "simplenet_visa_multinoise.yaml").read_text())
+    raw_variant["experiment"]["name"] = raw_base["experiment"]["name"]
+    raw_variant["model"]["mix_noise"] = raw_base["model"]["mix_noise"]
+    assert raw_variant == raw_base
 
 
 def test_training_hash_ignores_eval_and_ablation() -> None:

@@ -67,12 +67,38 @@ def test_prepare_extracts_only_normal_training_files(tmp_path, monkeypatch):
     for path in paths:
         if path.is_file():
             path.unlink()
-    monkeypatch.setattr(prepare, "SPLIT_HASH", sha256_file(tmp_path / "1cls.csv"))
+    monkeypatch.setattr(prepare, "OFFICIAL_SPLIT_SHA256", sha256_file(tmp_path / "1cls.csv"))
     monkeypatch.setattr("sys.argv", ["visa_prepare_train", "--data-root", str(tmp_path), "--category", "candle"])
     prepare.main()
     assert len(VisATrainDataset(tmp_path, "candle")) == 1
     assert not (tmp_path / "candle/Data/Images/Normal/test.JPG").exists()
     assert not (tmp_path / "candle/Data/Masks/Anomaly/ab.png").exists()
+
+
+def test_prepare_test_stage_extracts_images_and_masks(tmp_path, monkeypatch):
+    import scripts.visa_prepare_train as prepare
+    from stfpm.utils import sha256_file
+
+    fixture(tmp_path)
+    paths = list((tmp_path / "candle").rglob("*"))
+    with tarfile.open(tmp_path / "VisA_20220922.tar", "w") as archive:
+        for path in paths:
+            if path.is_file():
+                archive.add(path, arcname=path.relative_to(tmp_path).as_posix())
+    for path in paths:
+        if path.is_file():
+            path.unlink()
+    monkeypatch.setattr(prepare, "OFFICIAL_SPLIT_SHA256", sha256_file(tmp_path / "1cls.csv"))
+    monkeypatch.setattr("sys.argv", ["visa_prepare_train", "--data-root", str(tmp_path),
+                                     "--category", "candle", "--stage", "test"])
+    prepare.main()
+    assert (tmp_path / "candle/Data/Images/Normal/test.JPG").is_file()
+    assert (tmp_path / "candle/Data/Images/Anomaly/ab.JPG").is_file()
+    assert (tmp_path / "candle/Data/Masks/Anomaly/ab.png").is_file()
+    # 训练阶段未提取时，训练读取仍不受影响
+    assert not (tmp_path / "candle/Data/Images/Normal/train.JPG").exists()
+    with pytest.raises(FileExistsError):
+        prepare.main()
 
 
 def test_evaluation_rejects_train_test_overlap(tmp_path):

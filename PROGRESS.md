@@ -921,3 +921,20 @@
 - 命令 `uv run --locked --no-sync python -m scripts.visa_prepare_train --data-root datasets/visa --category candle`：只提取 candle 官方正常训练图 900 张；未提取测试图或 mask。人工 fixture 验证训练读取不依赖测试文件、越界链接拒绝、人工多类 mask 二值化及训练/测试路径重复拒绝。
 - 命令 `CUBLAS_WORKSPACE_CONFIG=:4096:8 uv run --locked --no-sync python -m scripts.visa_smoke --data-root datasets/visa --category candle --run-dir runs/visa_multinoise_smoke_candle_20261210 --device cuda`：1 epoch，56 次更新、0 次跳过，丢弃 4 张，loss `0.979066`，训练计时 7.482585 秒，allocated `1128188928` bytes / reserved `1449132032` bytes，未见之前的 cuBLAS 警告；checkpoint 为 `SMOKE_ONLY`，不可正式评价。仅用于正常训练图短测，不能证明精度或确定性。
 - 全项目测试：`uv run --locked --no-sync python -m pytest tests/ -q` → `224 passed in 23.84s`。资源外推见 `docs/VISA_EXPERIMENT_PLAN.md`；依赖变更：无。正式脚本仍固定 MVTec，VisA 草案仍故意被解析器拒绝，不能绕过；必须完成双组门禁和评测管线并测试后再提交正式计划。
+
+## VisA 正式流水线适配与 candle 正常图收敛 pilot（2026-12-10，`codex/simplenet-optimize`）
+
+- 状态：DONE（数据读取、数据集身份门禁、12 类汇总与 fixture 测试）；真实数据上的 candle 正常图 40 epoch 收敛 pilot 完成；VisA 正式锁定、双组训练、测试集评价与汇总 `NOT_RUN`（等待学生确认）。
+- 目标：`simplenet_multinoise`（`mix_noise=3`）与 `simplenet_visa_base`（`mix_noise=1`）的独立数据集单因素对照。MVTec 测试集已用于评价，不能作为独立确认集；改用 VisA 12 类补充实验，结果不替代课程 MVTec 15 类主结果。
+- 修改/新增文件：`simplenet/constants.py`（新增，`VISA_CATEGORIES`/`DATASET_CATEGORIES`）、`simplenet/datasets.py`（新增，数据入口分派、划分指纹与官方哈希核验）、`simplenet/config.py`（可选顶层 `dataset`，缺省 mvtec；仅非默认数据集写入训练哈希）、`simplenet/visa_data.py`、`simplenet/trainer.py`、`simplenet/evaluator.py`、`simplenet/locking.py`、`scripts/simplenet_run_all.py`、`scripts/simplenet_train.py`、`scripts/simplenet_evaluate.py`、`scripts/simplenet_summarize.py`、`scripts/summarize.py`、`scripts/visa_prepare_train.py`、`scripts/visa_smoke.py`、`configs/simplenet_visa_*.yaml`、`tests/test_simplenet_config.py`、`tests/test_visa_data.py`、`tests/test_visa_pipeline.py`（新增）、`docs/VISA_EXPERIMENT_PLAN.md`、`docs/AI_USAGE.md`。依赖变更：无。
+- 关键设计：`dataset` 身份参与训练哈希、checkpoint 字段、锁定文件（含 `data_fingerprint` 的划分 CSV SHA-256）、清单/恢复/评测门禁与 12 类宏平均；MVTec 15 类行为与既有配置 `training_config_sha256`（`6a0bfdb9…`、`f184fe14…`、`35ae3321…`）逐位不变；锁定后修改源码仍触发源码门禁，属预期。
+- 命令与真实输出：
+  - `uv run --locked --no-sync python -m pytest tests/ -q` → `234 passed`；`check_metrics.py` 8/8；`example_metrics.py` 1.0000 / 0.8000。
+  - 人工 fixture 端到端（train→lock→seal→evaluate→summarize）验证 12 类 VisA 流程、跨数据集 checkpoint/锁定拒绝、12 类宏平均与缺项 `INCOMPLETE`。
+  - 只读扫描 VisA tar 目录（不解压、不读像素）：训练图 8,659 / 约 1.42 GiB、测试图 2,162 / 约 0.36 GiB、mask 1,200。
+  - `CUBLAS_WORKSPACE_CONFIG=:4096:8 uv run --locked --no-sync python -m scripts.simplenet_train --config configs/simplenet_visa_multinoise.yaml --data-root datasets/visa --category candle --experiment-id visa_multinoise_smoke_pipeline_20261210 --smoke --device cuda` → 1 epoch、56 步、0 跳过，loss `0.979066`（与旧 smoke 一致），显存 allocated `1128188928` / reserved `1449132032` bytes。
+  - 正式 config + candle 正常图 40 epoch pilot（`visa_multinoise_pilot_candle_20261210`，非 smoke）：900 张、每轮丢弃 4 张、56 steps/epoch、共 2,240 步、0 跳过，耗时 **284.40 秒**；loss `0.979066 → 0.000603`（true `0.00017` / fake `0.00043`），第 30–40 轮趋于平台，未见 NaN；产物约 226 MiB（含 5 个 checkpoint），checkpoint 记录 `dataset: visa`。
+  - `scripts.simplenet_run_all --stage plan/lock --config configs/simplenet_visa_multinoise.yaml --data-root datasets/visa --experiment-id visa_plan_check --runs-dir /tmp/visa_plan_runs` → 计划含 `dataset=visa`、`data_fingerprint.split_sha256=a48557e6…`、12 类；`lock --confirm-plan` 通过并为临时目录，未作为正式锁定。
+- 检查结果：未读取任何 VisA 测试图像或 mask；pilot 只使用 candle `train` 正常图。正式锁定、两方法 12 类训练（估算约 42,960 步）、测试集评价、原尺寸地图保留/归档和磁盘配额仍需学生确认；`/media/nyans/OS` 只读，输出须另定目录。
+- 阻塞/风险：本机 `/home` 余约 12 GiB；VisA 训练图约 1.42 GiB 尚未全部解包，两套正式产物（checkpoint + maps）超出现有空闲，需先与学生确认 `--runs-dir`、保留策略与解包空间。跨数据集/预训练数据重叠仍未核验。
+- 下一项：学生核验代码与实验方案 → 确认存储与保留策略 → 解包所需类别正常训练图 → `plan` → `lock --confirm-plan` → 两方法 12 类训练与冻结 → 冻结后提取测试数据 → 评价与汇总。

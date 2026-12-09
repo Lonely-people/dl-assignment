@@ -5,9 +5,11 @@ import argparse
 from pathlib import Path
 
 from simplenet.config import load_config
+from simplenet.constants import VISA_CATEGORIES
+from simplenet.datasets import require_official_visa_split
 from simplenet.trainer import train_category
-from simplenet.visa_data import VISA_CATEGORIES, VisATrainDataset
-from stfpm.utils import collect_env, sha256_file, write_json
+from simplenet.visa_data import VisATrainDataset
+from stfpm.utils import collect_env, write_json
 
 SPLIT_HASH = "a48557e6033318cb90556f706196bc9d247a776a23ea51aecee5a80dd0332995"
 
@@ -20,8 +22,7 @@ def main():
     parser.add_argument("--device", default="cuda")
     args = parser.parse_args()
     root, run_dir = Path(args.data_root), Path(args.run_dir)
-    if sha256_file(root / "1cls.csv") != SPLIT_HASH:
-        raise ValueError("官方划分文件 SHA-256 不符")
+    require_official_visa_split(root)
     if run_dir.exists():
         raise FileExistsError(f"输出目录已存在：{run_dir}")
     config = load_config("configs/simplenet_multinoise.yaml", ["train.epochs=1"])
