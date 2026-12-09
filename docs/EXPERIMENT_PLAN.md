@@ -234,3 +234,52 @@
   3 类推理合计 TTA 19.32 s vs 基线 14.06 s（约 1.37×，含数据加载；纯前向约 3×）；类别推理峰值显存 503,913,472 bytes（约 480.6 MiB）。保存的 `.npy` + mask 已用课程函数逐位复算，与 `metrics.json` 相等。
 - **结论与局限（基于本轮实测）**：本次 3 视图设置对 bottle/carpet 几乎没有影响（图像级排序不变，Pixel 略降），对 screw 有小幅正增益（Image +0.0012）；`tta_std` 是唯一在 screw 上两项指标同时提升的变体。整体变化幅度接近排序噪声，不能据此宣称 TTA 显著优于基线。翻转视图、其他亮度系数与全 15 类扩展均未评估，且不得基于本结果追加改参。
 - **防泄漏约束**：$\alpha$、$\lambda$、视图集合与翻转开关在真实测试集推理前已锁定；未根据已观察的测试分数或热图修改这些参数、更换基线 checkpoint 或追加未登记的消融。评价指标为课程 `metrics.image_auroc` 与 `metrics.pixel_auroc`，逐类计算、同类别与基线比较，子集均值不与 15 类宏平均直接比较。
+
+---
+
+## SimpleNet Residual TTA 15 类完整评测（`simplenet_tta15`，状态：COMPLETED，2026-12-10）
+
+- **实验 ID**：`simplenet_tta15`（配置文件 `configs/simplenet_tta15.yaml`，存储目录 `/var/tmp/dl-assignment-runs/simplenet_tta15`，占 **4.3 MiB**，`raw_maps_retained: false`）。
+- **定位**：上节 `simplenet_tta` 的 3 类运行只覆盖 bottle、carpet、screw，属于预注册的推理消融子集；本节在同一批已锁定参数（`alpha=0.5`、`penalty=0.5`、亮度 0.95/1.05、双翻转关闭，**未改动**）下把评测扩展到全部 15 类，复用 `simplenet_base` 的 15 个冻结 checkpoint。旧锁定文件不可覆盖，因此使用独立实验 ID；训练配置哈希仍为 `6a0bfdb9…`。
+- **存储说明**：15 类原尺寸 float32 异常图约 6.0 GiB，超出当前磁盘余量，故 `eval.save_raw_maps=false`。逐类指标仍由课程 `metrics.py` 在完整原尺寸数组上计算，指标定义不变；无法从磁盘复算 15 类像素指标（已用子进程请求/结果文件核验一致性，必要时可用同一锁定 checkpoint 重新推理生成 map，不改变已记录分数）。
+- **执行命令（真实运行）**：
+
+  ```bash
+  RUNS=/var/tmp/dl-assignment-runs   # 内含只读符号链接 simplenet_base
+  uv run --locked --no-sync python -m scripts.simplenet_run_all --stage plan --config configs/simplenet_tta15.yaml --data-root dataset1 --experiment-id simplenet_tta15 --runs-dir "$RUNS"
+  uv run --locked --no-sync python -m scripts.simplenet_run_all --stage lock --config configs/simplenet_tta15.yaml --data-root dataset1 --experiment-id simplenet_tta15 --runs-dir "$RUNS" --confirm-plan
+  uv run --locked --no-sync python -u -m scripts.simplenet_run_all --stage evaluate --config configs/simplenet_tta15.yaml --data-root dataset1 --experiment-id simplenet_tta15 --runs-dir "$RUNS" --device cuda
+  uv run --locked --no-sync python -u -m scripts.simplenet_run_all --stage ablation --config configs/simplenet_tta15.yaml --data-root dataset1 --experiment-id simplenet_tta15 --runs-dir "$RUNS" --device cuda
+  uv run --locked --no-sync python -m scripts.simplenet_summarize --experiment-id simplenet_tta15 --runs-dir "$RUNS" --baseline-id simplenet_base
+  ```
+
+- **主结果（真实产物，6 位小数；课程 `metrics.py`；15 类等权宏平均）**：
+
+  | 类别 | 基线 Image | TTA Image | ΔImage | 基线 Pixel | TTA Pixel | ΔPixel |
+  |---|---:|---:|---:|---:|---:|---:|
+  | carpet | 0.991172 | 0.991172 | +0.000000 | 0.978817 | 0.978779 | -0.000038 |
+  | grid | 0.996658 | 0.996658 | +0.000000 | 0.982734 | 0.982745 | +0.000011 |
+  | leather | 1.000000 | 1.000000 | +0.000000 | 0.990199 | 0.990205 | +0.000006 |
+  | tile | 1.000000 | 1.000000 | +0.000000 | 0.942401 | 0.942271 | -0.000130 |
+  | wood | 0.989474 | 0.989474 | +0.000000 | 0.939195 | 0.939093 | -0.000103 |
+  | bottle | 0.999206 | 0.999206 | +0.000000 | 0.980062 | 0.979974 | -0.000088 |
+  | cable | 0.984258 | 0.984258 | +0.000000 | 0.974370 | 0.974343 | -0.000027 |
+  | capsule | 0.969685 | 0.970882 | +0.001197 | 0.987986 | 0.987939 | -0.000047 |
+  | hazelnut | 1.000000 | 1.000000 | +0.000000 | 0.982139 | 0.982162 | +0.000024 |
+  | metal_nut | 0.998534 | 0.998534 | +0.000000 | 0.989729 | 0.989747 | +0.000018 |
+  | pill | 0.959356 | 0.959083 | -0.000273 | 0.979729 | 0.979925 | +0.000195 |
+  | screw | 0.903669 | 0.904899 | +0.001230 | 0.981297 | 0.981365 | +0.000067 |
+  | toothbrush | 0.861111 | 0.861111 | +0.000000 | 0.969429 | 0.969421 | -0.000009 |
+  | transistor | 0.998750 | 0.998750 | +0.000000 | 0.955587 | 0.955812 | +0.000225 |
+  | zipper | 0.993172 | 0.993697 | +0.000525 | 0.982732 | 0.982564 | -0.000168 |
+  | **宏平均 (15)** | **0.976336** | **0.976515** | +0.000179 | **0.974427** | **0.974423** | -0.000004 |
+
+- **消融均值（每个变体覆盖全部 15 类；差值为未舍入值相减）**：
+
+  | 消融 | alpha | penalty | Image AUROC | ΔImage | Pixel AUROC | ΔPixel |
+  |---|---:|---:|---:|---:|---:|---:|
+  | `tta_mean` | 0.0 | 0.0 | 0.976048 | -0.000288 | 0.974088 | -0.000339 |
+  | `tta_std` | 0.0 | 0.5 | 0.976747 | +0.000411 | 0.974404 | -0.000023 |
+  | `tta_residual` | 0.5 | 0.5 | 0.976515 | +0.000179 | 0.974423 | -0.000004 |
+
+- **结论与局限**：15 类宏平均的 Image 提升 +0.000179、Pixel 变化 -0.000004，远小于类别间差异与排序不确定性，不能宣称 TTA 优于基线。逐类仅 capsule（+0.0012）、screw（+0.0012）、zipper（+0.0005）的图像级有可见正变化，pill 为 -0.0003；定位指标均在 ±0.0002 内波动。`tta_std` 的 Image 均值最高（+0.000411），但 Pixel 略降。推理开销 95.28 s vs 基线 71.34 s（约 1.34×）。翻转视图与其他亮度系数未评估；不得基于本轮结果追加改参。

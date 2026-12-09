@@ -89,3 +89,10 @@ uv run --locked --no-sync python -m scripts.simplenet_summarize --experiment-id 
 `simplenet_base` checkpoint，`lock_check_error: null`）。子集均值 Image AUROC 0.9651
 （基线 0.9647，Δ+0.0004）、Pixel AUROC 0.9800（基线 0.9801，Δ-0.0000）；逐类与消融表见
 `docs/EXPERIMENT_PLAN.md` 或 `/var/tmp/dl-assignment-runs/simplenet_tta/results.md`。
+
+2026-12-10 用参数完全相同的 `configs/simplenet_tta15.yaml`（实验 ID `simplenet_tta15`，
+`eval.save_raw_maps=false` 以免 15 类 map 占用约 6 GiB）把评测扩展到全部 15 类，并完成
+3 项消融：**15 类宏平均 Image AUROC 0.976515（基线 0.976336，Δ+0.000179）、Pixel AUROC
+0.974423（基线 0.974427，Δ-0.000004）**；消融均值见 `docs/EXPERIMENT_PLAN.md`。命令与上
+相同，只需把 `simplenet_tta` 换成 `simplenet_tta15`、配置换成 `configs/simplenet_tta15.yaml`。
+该提升幅度很小，不能据此宣称 TTA 优于基线。
