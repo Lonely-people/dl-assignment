@@ -954,3 +954,8 @@
 - 训练配置：相对 `simplenet.yaml` 仅改实验名、`model.mix_noise: 1→3`，并因磁盘决策将 `eval.save_raw_maps` 由 `true` 改为 `false`（指标仍由子进程课程函数按全像素计算）。`training_config_sha256` 不受 eval 影响，因此与基线仅因 `mix_noise` 不同。
 - 规模：15 类 3,629 张、221 steps/epoch、40 epochs 共 8,840 步；checkpoint 约 46 MB，`save_every=10` 下每类 5 个约 230 MB，15 类约 3.5 GiB。
 - 顺序：VisA 两组训练结束后执行 MVTec `plan`→`lock --confirm-plan`→`train`→`seal-checkpoints`→`evaluate`→`ablation`→`simplenet_summarize`，避免 GPU 争用。
+
+### MVTec `simplenet_multinoise` 锁定（2026-12-10）
+
+- 已锁定：`simplenet_multinoise`（`training_config_sha256 = 35ae3321…`，`dataset=mvtec`，15 类，`save_raw_maps: false`，`gaussian_smoothing` 消融摘要 `df8541d5…`）。锁定文件与 VisA 两组的源码快照一致，锁定后未再修改 `.py`。
+- 训练在 VisA 两组完成后按顺序执行，避免 GPU 争用；15 类 8,840 步。
