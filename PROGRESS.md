@@ -998,3 +998,34 @@
 - 依赖变更：无。未修改锁定源码；未读取新的 VisA 测试图以外的数据（测试集推理属已锁定评测计划）。
 - 已知遗留：`simplenet_summarize` 成功提示仍打印“15 类”（仅提示文案，数值按 12 类）；修复需在全部正式评测结束后进行并说明是否重锁。
 - 下一项：MVTec `simplenet_multinoise` `--stage train`（15 类）→ `seal-checkpoints` → `evaluate` → `ablation` → 汇总。
+
+### MVTec `simplenet_multinoise` 15 类训练、评测与消融（2026-12-10 至 2026-12-11）
+
+- 状态：DONE。`simplenet_multinoise`（`mix_noise=3`）15 类正式训练、checkpoint 清单冻结、15 类子进程课程指标评测、`gaussian_smoothing` 推理消融及汇总均已完成，`lock_check_error: null`。
+- 前置校验：`verify_lock` 通过（`training_config_sha256 = 35ae3321…`）；训练前 GPU 空闲、`/home` 可用约 7.9 GiB。
+- 执行命令：
+  ```bash
+  CUBLAS_WORKSPACE_CONFIG=:4096:8 uv run --locked --no-sync python -m scripts.simplenet_run_all \
+    --stage train --config configs/simplenet_multinoise.yaml --data-root dataset1 \
+    --experiment-id simplenet_multinoise --device cuda
+  uv run --locked --no-sync python -m scripts.simplenet_run_all --stage seal-checkpoints \
+    --config configs/simplenet_multinoise.yaml --data-root dataset1 \
+    --experiment-id simplenet_multinoise --device cuda
+  # 15 类逐类独立进程评测
+  uv run --locked --no-sync python -m scripts.simplenet_evaluate \
+    --config configs/simplenet_multinoise.yaml --data-root dataset1 \
+    --category <category> --experiment-id simplenet_multinoise --device cuda
+  uv run --locked --no-sync python -m scripts.simplenet_run_all --stage ablation \
+    --config configs/simplenet_multinoise.yaml --data-root dataset1 \
+    --experiment-id simplenet_multinoise --device cuda
+  uv run --locked --no-sync python -m scripts.simplenet_summarize \
+    --experiment-id simplenet_multinoise --dataset mvtec
+  ```
+- 训练实际输出：15 类全部 `epochs_completed=40`、0 次 AMP 跳过、无 NaN；训练总耗时 **2,094.7 秒**（约 35 分钟），每类约 87–220 秒；可训练参数 3,936,256（adapter 2,359,296 + discriminator 1,576,960）；GPU 峰值 allocated 约 1.22 GiB。checkpoint 每类 5 个（`epoch_010/020/030/040.pt`、`last.pt`），清单中全部 `completed=true`、`epoch=40`。
+- 评测实际输出（课程指标子进程，15/15 `COMPLETED`，checkpoint/config 哈希一致）：carpet 0.9916/0.9783，grid 0.9975/0.9830，leather 1.0000/0.9903，tile 1.0000/0.9416，wood 0.9895/0.9391，bottle 1.0000/0.9802，cable 0.9839/0.9744，capsule 0.9709/0.9878，hazelnut 1.0000/0.9822，metal_nut 0.9990/0.9898，pill 0.9580/0.9788，screw 0.8969/0.9797，toothbrush 0.8611/0.9730，transistor 0.9988/0.9565，zipper 0.9937/0.9825。
+- 宏平均：Image **0.9761**、Pixel **0.9745**（未舍入逐类平均后舍入）。
+- 消融（`gaussian_smoothing`，sigma=4.0，复用基线 checkpoint）：carpet 0.9912/0.9785（Δ −0.0004/+0.0002），bottle 1.0000/0.9802（Δ +0.0000/+0.0001），screw 0.8951/0.9814（Δ −0.0018/+0.0017）。平滑对像素级略有正向、对图像级基本中性或略负，差异均在 0.002 以内。
+- 与既有 `simplenet_base`（320×320，Image 0.976336 / Pixel 0.974427）比较：Image Δ −0.000284、Pixel Δ +0.000037，属于噪声量级，未显示 `mix_noise=3` 的稳定增益。**说明**：MVTec 测试集已用于既有实验，本实验不是独立确认集，不得据此替换已锁定主结果或挑选超参数。
+- 产物：`runs/simplenet_multinoise/` 约 3.4 GiB（15 类 checkpoint + 指标 + 消融），`results.md`、`results.csv`、`summary.json` 已生成；各类 `subprocess/` 无 `pixel_maps|masks` 残留；`/home` 可用约 4.5 GiB。
+- 依赖变更：无。未修改锁定源码。已知遗留：`simplenet_summarize` 成功提示文案仍固定“15 类”（本实验正好 15 类，不影响数值）。
+- 下一项：如需报告与可视化，可从 `runs/simplenet_multinoise/` 与 `runs/simplenet_visa_*/` 读取真实产物；磁盘紧张时可将 checkpoint 归档到仓库外。
