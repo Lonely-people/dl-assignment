@@ -96,3 +96,10 @@ uv run --locked --no-sync python -m scripts.simplenet_summarize --experiment-id 
 0.974423（基线 0.974427，Δ-0.000004）**；消融均值见 `docs/EXPERIMENT_PLAN.md`。命令与上
 相同，只需把 `simplenet_tta` 换成 `simplenet_tta15`、配置换成 `configs/simplenet_tta15.yaml`。
 该提升幅度很小，不能据此宣称 TTA 优于基线。
+
+`configs/simplenet_tta_all15.yaml`（实验 ID `simplenet_tta_all15`）同时在 15 类上开启三种
+变换：亮度 ×0.95/×1.05、水平翻转、垂直翻转，共 5 视图；`alpha=0.5`、`penalty=0.5` 与
+`simplenet_tta15` 完全一致。它额外登记了 3 项变换贡献消融（`brightness_only`、
+`brightness_hflip`、`brightness_vflip`），同样只复用 `simplenet_base` checkpoint，仅推理。
+命令与上相同，把实验 ID 与配置换成 `simplenet_tta_all15` / `configs/simplenet_tta_all15.yaml`。
+结果见 `docs/EXPERIMENT_PLAN.md` 的 `simplenet_tta_all15` 一节。

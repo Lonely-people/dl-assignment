@@ -1,3 +1,57 @@
+## P-TTA-all15 — Residual TTA 三种变换 15 类全量评测与消融（2026-12-10，`feat/simplenet-tta`）
+
+- 状态：DONE（仅推理，未训练；15 类主评测 + 6 项消融全部真实完成，`lock_check_error: null`；主结果与 90 次消融的 `metrics.json` 均与各自 `subprocess/result.json` 逐位相等；图像计数合计 467 正常 + 1258 异常 = 1725）。
+- 新增配置：`configs/simplenet_tta_all15.yaml`（实验 ID `simplenet_tta_all15`）。相对已锁定的 `simplenet_tta15` 只把 `horizontal_flip`、`vertical_flip` 改为 `true`，`alpha=0.5`、`penalty=0.5`、亮度 `[0.95, 1.05]` 原样沿用，因此主实验为 5 视图（原图 + 2 亮度 + 水平翻转 + 垂直翻转）。训练配置哈希仍为 `6a0bfdb9…`，与 `simplenet_base` 一致。
+- 预登记消融（全部 15 类，复用同一批基线 checkpoint，仅推理）：`tta_mean`（K=5，α=0, λ=0）、`tta_std`（K=5，α=0, λ=0.5）、`tta_residual`（K=5，α=0.5, λ=0.5），以及变换贡献消融 `brightness_only`（K=3）、`brightness_hflip`（K=4）、`brightness_vflip`（K=4）。全部在首次真实测试集推理前写入锁定文件。
+- 执行命令（真实运行；首次 evaluate 误用相对路径 `dataset1` 导致全部类别"数据根目录不存在"且无产物，改为绝对路径后重跑，失败轮次未读取任何测试图）：
+  ```bash
+  uv run --locked --no-sync python -m scripts.simplenet_run_all --stage plan --config configs/simplenet_tta_all15.yaml --data-root /home/nyans/Desktop/dl-assignment/dataset1 --experiment-id simplenet_tta_all15 --runs-dir /var/tmp/dl-assignment-runs
+  uv run --locked --no-sync python -m scripts.simplenet_run_all --stage lock --config configs/simplenet_tta_all15.yaml --data-root /home/nyans/Desktop/dl-assignment/dataset1 --experiment-id simplenet_tta_all15 --runs-dir /var/tmp/dl-assignment-runs --confirm-plan
+  uv run --locked --no-sync python -u -m scripts.simplenet_run_all --stage evaluate --config configs/simplenet_tta_all15.yaml --data-root /home/nyans/Desktop/dl-assignment/dataset1 --experiment-id simplenet_tta_all15 --runs-dir /var/tmp/dl-assignment-runs --device cuda
+  uv run --locked --no-sync python -u -m scripts.simplenet_run_all --stage ablation --config configs/simplenet_tta_all15.yaml --data-root /home/nyans/Desktop/dl-assignment/dataset1 --experiment-id simplenet_tta_all15 --runs-dir /var/tmp/dl-assignment-runs --device cuda
+  uv run --locked --no-sync python -m scripts.simplenet_summarize --experiment-id simplenet_tta_all15 --runs-dir /var/tmp/dl-assignment-runs --baseline-id simplenet_base
+  ```
+- 主结果（真实产物，6 位小数；课程 `metrics.py`；15 类等权宏平均）：
+
+  | 类别 | 基线 Image | 5 视图 Image | ΔImage | 基线 Pixel | 5 视图 Pixel | ΔPixel |
+  |---|---:|---:|---:|---:|---:|---:|
+  | carpet | 0.991172 | 0.992376 | +0.001204 | 0.978817 | 0.979681 | +0.000864 |
+  | grid | 0.996658 | 0.999165 | +0.002506 | 0.982734 | 0.983487 | +0.000752 |
+  | leather | 1.000000 | 1.000000 | +0.000000 | 0.990199 | 0.990167 | -0.000032 |
+  | tile | 1.000000 | 1.000000 | +0.000000 | 0.942401 | 0.943905 | +0.001504 |
+  | wood | 0.989474 | 0.992982 | +0.003509 | 0.939195 | 0.941463 | +0.002268 |
+  | bottle | 0.999206 | 0.998413 | -0.000794 | 0.980062 | 0.980704 | +0.000642 |
+  | cable | 0.984258 | 0.986882 | +0.002624 | 0.974370 | 0.974874 | +0.000504 |
+  | capsule | 0.969685 | 0.973275 | +0.003590 | 0.987986 | 0.988200 | +0.000214 |
+  | hazelnut | 1.000000 | 1.000000 | +0.000000 | 0.982139 | 0.982714 | +0.000575 |
+  | metal_nut | 0.998534 | 0.999022 | +0.000489 | 0.989729 | 0.990547 | +0.000817 |
+  | pill | 0.959356 | 0.961811 | +0.002455 | 0.979729 | 0.981392 | +0.001663 |
+  | screw | 0.903669 | 0.914737 | +0.011068 | 0.981297 | 0.985696 | +0.004399 |
+  | toothbrush | 0.861111 | 0.852778 | -0.008333 | 0.969429 | 0.971079 | +0.001650 |
+  | transistor | 0.998750 | 0.998750 | +0.000000 | 0.955587 | 0.957824 | +0.002237 |
+  | zipper | 0.993172 | 0.996586 | +0.003414 | 0.982732 | 0.983785 | +0.001053 |
+  | **宏平均 (15)** | **0.976336** | **0.977785** | **+0.001449** | **0.974427** | **0.975701** | **+0.001274** |
+
+- 消融均值（每项覆盖全部 15 类，类别等权；差值为未舍入逐类差值再平均）：
+
+  | 消融 | K | alpha | penalty | Image AUROC | ΔImage | Pixel AUROC | ΔPixel |
+  |---|---:|---:|---:|---:|---:|---:|---:|
+  | `tta_mean` | 5 | 0.0 | 0.0 | 0.970643 | -0.005693 | 0.974879 | +0.000452 |
+  | `tta_std` | 5 | 0.0 | 0.5 | 0.977087 | +0.000750 | 0.976304 | +0.001877 |
+  | `tta_residual` | 5 | 0.5 | 0.5 | 0.977785 | +0.001449 | 0.975701 | +0.001274 |
+  | `brightness_only` | 3 | 0.5 | 0.5 | 0.976515 | +0.000179 | 0.974423 | -0.000004 |
+  | `brightness_hflip` | 4 | 0.5 | 0.5 | 0.977025 | +0.000689 | 0.975095 | +0.000668 |
+  | `brightness_vflip` | 4 | 0.5 | 0.5 | 0.976793 | +0.000457 | 0.975068 | +0.000641 |
+
+- 解释：增益主要来自两种翻转——仅亮度 3 视图 Image +0.000179、Pixel -0.000004，加入翻转后变为 +0.001449 / +0.001274。单开水平翻转（+0.000689）略优于单开垂直翻转（+0.000457），两者合并超过各自单独增益，说明视图互补。增益集中在 screw（+0.0111）与 pill/zipper/wood/capsule/grid（+0.0025～+0.0036）；toothbrush（-0.0083）与 bottle（-0.0008）图像级下降。`tta_mean` 的 Image 明显下降（-0.0057，pill -0.0387、toothbrush -0.0333），但 Pixel 小幅上升；`tta_std` 取得最高 Pixel（0.976304），`tta_residual` 取得最高 Image（0.977785）。方向统计：Image 9 升 / 2 降 / 4 饱和不变，Pixel 14 升 / 1 降。
+- 实测开销：15 类主推理 **167.3 s**（3 视图 95.3 s、基线 71.3 s；约 1.76× / 2.35×），子进程课程指标 371.8 s；6 项消融 90 次类别推理合计推理 678.0 s、指标子进程 2294.6 s。逐类峰值 `max_memory_allocated` **523,727,872 bytes（约 499.5 MiB）**、`reserved` 687,865,856 bytes（约 656.0 MiB）。产物 8.0 MiB，`raw_maps_retained: false`。
+- 一致性核验：`brightness_only` 与已锁定的 `simplenet_tta15` 主结果参数等价，实测 15 类图像级与像素级 AUROC 全部逐位相等，作为同一推理路径的复现性检查；主结果与消融的 `metrics.json` 均与 `subprocess/result.json` 逐位相等。
+- 修改文件：`configs/simplenet_tta_all15.yaml`（新增）、`tests/test_simplenet_config.py`、`tests/test_simplenet_tta.py`、`scripts/simplenet_summarize.py`、`tests/test_simplenet_cli.py`、`PROJECT_README.md`、`docs/EXPERIMENT_PLAN.md`、`PROGRESS.md`。依赖变更：无。
+- 锁定后源码快照说明：`scripts/simplenet_summarize.py` 的标签修复发生在锁定与全部推理之后，因此当前 `source_sha256`（`6f9a9fb9…`）已不等于锁定文件里的 `ebcd6e31…`，`verify_lock` 会如实报"项目源码已变化"。这与既有实验的已知行为一致（汇总脚本不属于推理或指标计算路径，修复前后指标未变）；本轮结果是修复前锁定的源码产生的，如需重跑 evaluate/ablation 必须先另建实验并重新锁定。
+- 汇总脚本修复：复用实验在全 15 类时，`results.md` 主行原写作 `Macro (15) (15)`（标签已含 `(15)`，又拼了类别数）；改为标签 `Macro`，新增回归测试 `test_tta_reuse_markdown_does_not_double_macro_label`。修复后重新汇总，`results.md` 显示 `Macro (15)`。
+- 阻塞/风险：基线位于 NTFS 分区（`/dev/nvme0n1p3`，标签 `OS`），每次运行前需 `udisksctl mount -b /dev/nvme0n1p3 -o ro` 只读挂载；消融中途曾因分区卸载出现一次 `ablation_exit=2`，重新挂载后从已完成类别继续并以 `ablation_exit=0` 结束，未改写基线产物。`save_raw_maps=false` 意味着 15 类像素指标无法从磁盘复算（已用子进程结果文件核验；如需 maps 可用同一锁定 checkpoint 重推理生成，不改变已记录分数）。提升幅度虽为本系列最大，仍属小量且集中于少数类别，不能据此宣称 TTA 普遍优于基线；不得基于本轮结果修改已锁定参数或追加未登记视图/权重。
+- 下一项：学生复核结果与措辞 → 决定报告中如何呈现三种变换的增量 → 如需新视图/权重须另建实验 ID 并预先登记。
+
 ## P-TTA15-run — Residual TTA 15 类完整评测与消融（2026-12-10，`feat/simplenet-tta`）
 
 - 状态：DONE（仅推理，未训练；15 类主评测与 3 项消融全部真实完成，`lock_check_error: null`；15 类的图像计数合计 467/1258=1725，子进程请求的 labels/scores 重算 Image AUROC 与 `metrics.json` 逐位一致，消融 `subprocess/result.json` 与 `metrics.json` 一致）。

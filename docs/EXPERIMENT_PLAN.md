@@ -283,3 +283,76 @@
   | `tta_residual` | 0.5 | 0.5 | 0.976515 | +0.000179 | 0.974423 | -0.000004 |
 
 - **结论与局限**：15 类宏平均的 Image 提升 +0.000179、Pixel 变化 -0.000004，远小于类别间差异与排序不确定性，不能宣称 TTA 优于基线。逐类仅 capsule（+0.0012）、screw（+0.0012）、zipper（+0.0005）的图像级有可见正变化，pill 为 -0.0003；定位指标均在 ±0.0002 内波动。`tta_std` 的 Image 均值最高（+0.000411），但 Pixel 略降。推理开销 95.28 s vs 基线 71.34 s（约 1.34×）。翻转视图与其他亮度系数未评估；不得基于本轮结果追加改参。
+
+---
+
+## SimpleNet TTA 三种变换 15 类全量评测（`simplenet_tta_all15`，状态：COMPLETED，2026-12-10）
+
+- **实验 ID**：`simplenet_tta_all15`（配置文件 `configs/simplenet_tta_all15.yaml`，存储目录 `/var/tmp/dl-assignment-runs/simplenet_tta_all15`，占 8.0 MiB，`raw_maps_retained: false`）。
+- **定位**：`simplenet_tta15` 的扩展实验。唯一改动是把 `horizontal_flip` 与 `vertical_flip` 由 `false` 改为 `true`，`alpha=0.5`、`penalty=0.5`、`brightness_factors=[0.95, 1.05]` 原样沿用；因此主实验从 3 视图变为 5 视图：原图、亮度 ×0.95、亮度 ×1.05、水平翻转、垂直翻转。仍复用 `simplenet_base` 的 15 个冻结 checkpoint，`train`/`seal-checkpoints` 阶段被拒绝。
+- **锁定记录**：`experiment_lock.json` 的 `git.commit = 2b1e70d`、`source_sha256 = ebcd6e31…`、`metrics_sha256 = 23c3f1e9…`；训练配置哈希仍为 `6a0bfdb9…`，与基线一致。全部参数与 6 项消融在首次真实测试集推理前写入锁定文件，未根据任何测试结果调整。
+- **预先登记的消融（全部 15 类，复用同一批基线 checkpoint）**：
+
+  | 消融 | 视图数 K | 视图集合 | alpha | penalty |
+  |---|---:|---|---:|---:|
+  | `tta_mean` | 5 | 原图 + 2 亮度 + 双翻转 | 0.0 | 0.0 |
+  | `tta_std` | 5 | 同上 | 0.0 | 0.5 |
+  | `tta_residual` | 5 | 同上 | 0.5 | 0.5 |
+  | `brightness_only` | 3 | 原图 + 2 亮度 | 0.5 | 0.5 |
+  | `brightness_hflip` | 4 | 原图 + 2 亮度 + 水平翻转 | 0.5 | 0.5 |
+  | `brightness_vflip` | 4 | 原图 + 2 亮度 + 垂直翻转 | 0.5 | 0.5 |
+
+  `brightness_only` 与已锁定的 `simplenet_tta15` 主结果参数完全等价；实测 15 类逐位相同（图像级与像素级 AUROC 全部相等），作为同一推理路径的复现性检查。
+- **执行命令（真实运行）**：
+
+  ```bash
+  uv run --locked --no-sync python -m scripts.simplenet_run_all --stage plan --config configs/simplenet_tta_all15.yaml --data-root /home/nyans/Desktop/dl-assignment/dataset1 --experiment-id simplenet_tta_all15 --runs-dir /var/tmp/dl-assignment-runs
+  uv run --locked --no-sync python -m scripts.simplenet_run_all --stage lock --config configs/simplenet_tta_all15.yaml --data-root /home/nyans/Desktop/dl-assignment/dataset1 --experiment-id simplenet_tta_all15 --runs-dir /var/tmp/dl-assignment-runs --confirm-plan
+  uv run --locked --no-sync python -u -m scripts.simplenet_run_all --stage evaluate --config configs/simplenet_tta_all15.yaml --data-root /home/nyans/Desktop/dl-assignment/dataset1 --experiment-id simplenet_tta_all15 --runs-dir /var/tmp/dl-assignment-runs --device cuda
+  uv run --locked --no-sync python -u -m scripts.simplenet_run_all --stage ablation --config configs/simplenet_tta_all15.yaml --data-root /home/nyans/Desktop/dl-assignment/dataset1 --experiment-id simplenet_tta_all15 --runs-dir /var/tmp/dl-assignment-runs --device cuda
+  uv run --locked --no-sync python -m scripts.simplenet_summarize --experiment-id simplenet_tta_all15 --runs-dir /var/tmp/dl-assignment-runs --baseline-id simplenet_base
+  ```
+
+  首次 evaluate 曾以相对路径 `dataset1` 运行，因工作目录为 worktree 而全部判定"数据根目录不存在"（exit 0 但无任何类别产物），改用绝对路径后重跑；没有任何测试图在该失败轮次被读取。
+- **主结果（真实产物，6 位小数；课程 `metrics.py`；15 类等权宏平均）**：
+
+  | 类别 | 基线 Image | 3 视图 Image | 5 视图 Image | ΔImage(5−base) | 基线 Pixel | 3 视图 Pixel | 5 视图 Pixel | ΔPixel(5−base) |
+  |---|---:|---:|---:|---:|---:|---:|---:|---:|
+  | carpet | 0.991172 | 0.991172 | 0.992376 | +0.001204 | 0.978817 | 0.978779 | 0.979681 | +0.000864 |
+  | grid | 0.996658 | 0.996658 | 0.999165 | +0.002506 | 0.982734 | 0.982745 | 0.983487 | +0.000752 |
+  | leather | 1.000000 | 1.000000 | 1.000000 | +0.000000 | 0.990199 | 0.990205 | 0.990167 | -0.000032 |
+  | tile | 1.000000 | 1.000000 | 1.000000 | +0.000000 | 0.942401 | 0.942271 | 0.943905 | +0.001504 |
+  | wood | 0.989474 | 0.989474 | 0.992982 | +0.003509 | 0.939195 | 0.939093 | 0.941463 | +0.002268 |
+  | bottle | 0.999206 | 0.999206 | 0.998413 | -0.000794 | 0.980062 | 0.979974 | 0.980704 | +0.000642 |
+  | cable | 0.984258 | 0.984258 | 0.986882 | +0.002624 | 0.974370 | 0.974343 | 0.974874 | +0.000504 |
+  | capsule | 0.969685 | 0.970882 | 0.973275 | +0.003590 | 0.987986 | 0.987939 | 0.988200 | +0.000214 |
+  | hazelnut | 1.000000 | 1.000000 | 1.000000 | +0.000000 | 0.982139 | 0.982162 | 0.982714 | +0.000575 |
+  | metal_nut | 0.998534 | 0.998534 | 0.999022 | +0.000489 | 0.989729 | 0.989747 | 0.990547 | +0.000817 |
+  | pill | 0.959356 | 0.959083 | 0.961811 | +0.002455 | 0.979729 | 0.979925 | 0.981392 | +0.001663 |
+  | screw | 0.903669 | 0.904899 | 0.914737 | +0.011068 | 0.981297 | 0.981365 | 0.985696 | +0.004399 |
+  | toothbrush | 0.861111 | 0.861111 | 0.852778 | -0.008333 | 0.969429 | 0.969421 | 0.971079 | +0.001650 |
+  | transistor | 0.998750 | 0.998750 | 0.998750 | +0.000000 | 0.955587 | 0.955812 | 0.957824 | +0.002237 |
+  | zipper | 0.993172 | 0.993697 | 0.996586 | +0.003414 | 0.982732 | 0.982564 | 0.983785 | +0.001053 |
+  | **宏平均 (15)** | **0.976336** | **0.976515** | **0.977785** | **+0.001449** | **0.974427** | **0.974423** | **0.975701** | **+0.001274** |
+
+- **消融均值（每项覆盖全部 15 类，类别等权；差值为未舍入逐类差值再平均）**：
+
+  | 消融 | K | alpha | penalty | Image AUROC | ΔImage | Pixel AUROC | ΔPixel |
+  |---|---:|---:|---:|---:|---:|---:|---:|
+  | `tta_mean` | 5 | 0.0 | 0.0 | 0.970643 | -0.005693 | 0.974879 | +0.000452 |
+  | `tta_std` | 5 | 0.0 | 0.5 | 0.977087 | +0.000750 | 0.976304 | +0.001877 |
+  | `tta_residual` | 5 | 0.5 | 0.5 | 0.977785 | +0.001449 | 0.975701 | +0.001274 |
+  | `brightness_only` | 3 | 0.5 | 0.5 | 0.976515 | +0.000179 | 0.974423 | -0.000004 |
+  | `brightness_hflip` | 4 | 0.5 | 0.5 | 0.977025 | +0.000689 | 0.975095 | +0.000668 |
+  | `brightness_vflip` | 4 | 0.5 | 0.5 | 0.976793 | +0.000457 | 0.975068 | +0.000641 |
+
+  逐类方向统计（5 视图主结果 vs 基线）：Image 9 类上升、2 类下降、4 类不变（已饱和到 1.0）；Pixel 14 类上升、1 类下降。
+- **结果解读**：
+  - 两种翻转变换是本次增益的主体：3 视图（仅亮度）Image +0.000179 → 加入翻转后 +0.001449，Pixel 由 -0.000004 转为 +0.001274。单开水平翻转（+0.000689）略优于单开垂直翻转（+0.000457），两者合并（+0.001449）超过各自单独增益，说明两类视图提供了互补的排序信息。
+  - 增益高度集中在 screw（Image +0.0111）、toothbrush（-0.0083 为唯一显著负类）和 pill/zipper/wood/capsule（+0.0025～+0.0036）。screw、toothbrush 都是小目标/细长结构，基线图像分数本身方差大，翻转视图对单张图打分的平滑作用最明显，方向也最不稳定。
+  - `tta_mean`（纯 5 视图均值）Image 大幅下降（-0.0057），逐类看 pill -0.0387、toothbrush -0.0333、screw -0.0105；但 Pixel 反而小幅上升。原因是在 5 视图下均值会把某些类别中仅原图视角突出的异常响应稀释掉，而像素级排序受单点峰值影响较小。
+  - `tta_std`（5 视图均值减去 0.5 倍标准差）取得最高 Pixel（0.976304，+0.001877）与次高 Image（0.977087）；`tta_residual`（α=0.5 保留原图证据）取得最高 Image（0.977785）。两者之差说明：保留原图分量有利于图像级排序，而强调跨视图一致性更有利于定位。
+- **实测开销**：15 类主推理合计 **167.3 s**（3 视图 95.3 s，基线 71.3 s；分别约 1.76× 与 2.35×）；子进程课程指标 371.8 s。6 项消融共 90 次类别推理，推理 678.0 s、指标子进程 2294.6 s。逐类推理峰值 `max_memory_allocated` **523,727,872 bytes（约 499.5 MiB）**，`reserved` 687,865,856 bytes（约 656.0 MiB）。
+- **一致性核验**：15 类主结果与 90 次消融的 `metrics.json` 均与各自 `subprocess/result.json` 逐位相等；图像计数合计 467 正常 + 1258 异常 = 1725 张；`lock_check_error: null`；`raw_maps_retained: false`（15 类原尺寸 map 约 6 GiB，未落盘；指标在完整原尺寸数组上由课程函数计算）。
+- **结论与局限**：这是本项目目前 TTA 系列中最大的一次提升（Image +0.0014、Pixel +0.0013），但绝对幅度仍小，且集中在少数类别；toothbrush 的图像级下降说明多视图一致性评分并非对所有类别有利。本实验只检验推理端视图扩充，不能证明"训练时加入翻转增强"也有同样效果。翻转、亮度系数与其他融合权重均已在推理前锁定，不得依据本结果继续调参；如需评估更多视图或权重，须另建实验 ID 并预先登记。
+- **过程记录**：消融运行期间基线分区曾被卸载，导致一次 `ablation_exit=2`（锁定校验无法读取 `simplenet_base`）；重新以只读方式挂载后从已完成类别继续，最终 `ablation_exit=0`，两次运行均未改写基线产物。
