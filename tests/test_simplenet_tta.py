@@ -164,3 +164,76 @@ def test_predict_with_tta_checks_output_shape_and_returns_fp32() -> None:
     out = predict_with_tta(half_predict, images, TTASpec())
     assert out.dtype == torch.float32
     assert out.shape == (2, 1, 8, 8)
+
+
+def test_all_three_transform_views_align_and_compose() -> None:
+    """亮度 + 水平翻转 + 垂直翻转共 5 视图；非对称内容下逆映射必须逐像素对齐。"""
+    # 非对称内容：用坐标渐变而不是随机噪声，翻转若漏做会立刻显形。
+    ramp = torch.arange(8, dtype=torch.float32).view(1, 1, 1, 8)
+    column = torch.arange(8, dtype=torch.float32).view(1, 1, 8, 1)
+    rgb = (ramp + column).expand(1, 3, 8, 8).clone() / 14.0
+    rgb = rgb.clamp(0.0, 1.0)
+    images = (rgb - MEAN) / STD
+
+    spec = TTASpec(
+        alpha=0.0,
+        penalty=0.0,
+        brightness_factors=(0.95, 1.05),
+        horizontal_flip=True,
+        vertical_flip=True,
+    )
+    assert spec.n_views == 5
+    views = build_views(images, spec)
+    assert len(views) == 5
+    assert torch.equal(views[0][0], images)
+    assert torch.equal(views[3][0], torch.flip(images, dims=[-1]))
+    assert torch.equal(views[4][0], torch.flip(images, dims=[-2]))
+    # 翻转视图基于原图，而不是亮度视图
+    assert torch.equal(views[4][0], torch.flip(views[0][0], dims=[-2]))
+
+    # 融合结果必须等于"逐视图推理 -> 翻转逆映射 -> 视图维均值"的手算结果。
+    def view_score(view: torch.Tensor) -> torch.Tensor:
+        return view.mean(dim=1, keepdim=True)
+
+    fused = predict_with_tta(view_score, images, spec)
+    expected = []
+    for view, horizontal, vertical in views:
+        score = view_score(view)
+        if horizontal:
+            score = torch.flip(score, dims=[-1])
+        if vertical:
+            score = torch.flip(score, dims=[-2])
+        expected.append(score)
+    aligned = torch.stack(expected, dim=0)
+    assert torch.allclose(fused, aligned.mean(dim=0), atol=1e-6)
+
+    # 开启标准差惩罚时同样必须与手算结果一致（逐位置总体标准差）。
+    spec_penalized = TTASpec(
+        alpha=0.0,
+        penalty=0.5,
+        brightness_factors=(0.95, 1.05),
+        horizontal_flip=True,
+        vertical_flip=True,
+    )
+    fused_penalized = predict_with_tta(view_score, images, spec_penalized)
+    hand = aligned.mean(dim=0) - 0.5 * aligned.std(dim=0, unbiased=False)
+    assert torch.allclose(fused_penalized, hand, atol=1e-6)
+
+    # 内容不对称：仅第 0 列亮。翻转视图中的亮列会移到最后一列，逆映射必须把它
+    # 搬回第 0 列，否则逐位置均值会把响应摊到两列。
+    dark = torch.zeros(1, 3, 8, 8)
+    dark[:, :, :, 0] = 1.0
+    dark_images = (dark - MEAN) / STD
+
+    def intensity_score(view: torch.Tensor) -> torch.Tensor:
+        return view.mean(dim=1, keepdim=True)
+
+    hflip_only = TTASpec(
+        alpha=0.0, penalty=0.0, brightness_factors=(), horizontal_flip=True
+    )
+    assert hflip_only.n_views == 2
+    fused_edge = predict_with_tta(intensity_score, dark_images, hflip_only)
+    original_edge = intensity_score(dark_images)
+    # 逆映射正确：两视图对齐后均值等于原图分数；漏做逆映射时第 0 列只剩 0.5。
+    assert torch.allclose(fused_edge, original_edge, atol=1e-6)
+    assert fused_edge[0, 0, 4, 0].item() == pytest.approx(original_edge[0, 0, 4, 0].item())

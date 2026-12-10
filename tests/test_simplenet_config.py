@@ -7,13 +7,19 @@ from pathlib import Path
 import pytest
 import yaml
 
+from stfpm.constants import CATEGORIES
+
 from simplenet.config import ConfigError, apply_overrides, load_config, validate_config
+from simplenet.tta import TTASpec
 
 CONFIG_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet.yaml"
 CONFIG_384_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_384.yaml"
 CONFIG_LN_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_layernorm.yaml"
 CONFIG_LN_384_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_layernorm_384.yaml"
 CONFIG_TTA_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_tta.yaml"
+CONFIG_TTA_ALL15_PATH = (
+    Path(__file__).resolve().parents[1] / "configs" / "simplenet_tta_all15.yaml"
+)
 
 
 def _raw() -> dict:
@@ -235,3 +241,40 @@ def test_tta_ablation_override_must_enable_tta() -> None:
     raw["ablation"][0]["tta"]["enabled"] = False
     with pytest.raises(ConfigError, match="enabled"):
         validate_config(raw)
+
+
+def test_tta_all15_config_registers_three_transforms_and_full_scope() -> None:
+    base_cfg = load_config(str(CONFIG_PATH))
+    all_cfg = load_config(str(CONFIG_TTA_ALL15_PATH))
+    assert all_cfg.name == "simplenet_tta_all15"
+    assert all_cfg.training_config_sha256 == base_cfg.training_config_sha256
+    # 15 类全量：baseline 与每项消融都覆盖全部类别，产物可标为宏平均。
+    assert all_cfg.baseline is not None
+    assert sorted(all_cfg.baseline["categories"]) == sorted(CATEGORIES)
+    assert all(entry["categories"] == all_cfg.baseline["categories"] for entry in all_cfg.ablations)
+    # 三种变换全部开启 -> 5 视图（原图 + 2 亮度 + 水平翻转 + 垂直翻转）。
+    tta = TTASpec.from_config(all_cfg.tta)
+    assert tta.n_views == 5
+    assert tta.horizontal_flip is True and tta.vertical_flip is True
+    assert tta.brightness_factors == (0.95, 1.05)
+    # alpha/penalty 沿用已锁定的 3 视图实验，不因新增翻转而改动。
+    assert tta.alpha == pytest.approx(0.5)
+    assert tta.penalty == pytest.approx(0.5)
+    assert [entry["name"] for entry in all_cfg.ablations] == [
+        "tta_mean",
+        "tta_std",
+        "tta_residual",
+        "brightness_only",
+        "brightness_hflip",
+        "brightness_vflip",
+    ]
+    # 变换贡献消融：视图集合依次为 3 / 4 / 4。
+    views = {
+        entry["name"]: TTASpec.from_config(entry["tta"]).n_views
+        for entry in all_cfg.ablations
+    }
+    assert views["brightness_only"] == 3
+    assert views["brightness_hflip"] == 4
+    assert views["brightness_vflip"] == 4
+    hashes = {all_cfg.ablation_config_sha256(entry["name"]) for entry in all_cfg.ablations}
+    assert len(hashes) == len(all_cfg.ablations)
