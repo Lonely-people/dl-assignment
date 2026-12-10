@@ -967,3 +967,34 @@
 - `simplenet_visa_base` 12 类评测完成（全部 `COMPLETED`，子进程课程指标）：Image 宏平均 **0.9507**、Pixel **0.9796**；逐类见 `runs/simplenet_visa_base/results.md`。
 - 已知措辞问题：`simplenet_summarize` 成功提示仍打印“15 类”，但 `results.md`、`results.csv` 与 `summary.json` 的类别数量与宏平均均按 12 类正确生成。因为锁定源码包含该脚本，修复须在全部正式评测结束后进行，并需说明是否重锁。
 - 中断恢复：会话结束曾留下未清理的 `subprocess/pixel_maps|masks`（约 1.1 GiB/类），已清理；改用 `setsid` 独立进程串行评测，每类进程退出自动清理临时文件。
+
+### VisA `simplenet_visa_multinoise` 剩余 7 类评测与 12 类汇总（2026-12-10）
+
+- 状态：DONE（VisA 12/12 类评测全部 `COMPLETED`）；MVTec `simplenet_multinoise` 正式训练与评测仍 `NOT_RUN`。
+- 前置检查：分支 `codex/simplenet-optimize`（`c34a4bc`）；`verify_lock` 通过，12 类 `verify_checkpoint_manifest` 全部通过。
+- 清理：删除 macaroni1 上次中断遗留的 `subprocess/pixel_maps|masks`（约 1.5 GiB）；`/home` 可用空间 6.5 → 7.9 GiB。清理的是评测临时像素副本，非指标产物。
+- 执行命令（7 类串行，每类独立进程，`setsid` 脱离会话）：
+  ```bash
+  for c in macaroni1 macaroni2 pcb1 pcb2 pcb3 pcb4 pipe_fryum; do
+    uv run --locked --no-sync python -m scripts.simplenet_evaluate \
+      --config configs/simplenet_visa_multinoise.yaml --data-root datasets/visa \
+      --category "$c" --experiment-id simplenet_visa_multinoise --device cuda
+  done
+  uv run --locked --no-sync python -m scripts.simplenet_summarize \
+    --experiment-id simplenet_visa_multinoise --dataset visa
+  ```
+- 实际输出（课程指标子进程，全部 COMPLETED，checkpoint 与 config 哈希一致 `3418e921…`）：
+  - macaroni1 Image 0.9650 / Pixel 0.9919（good 100, anomaly 100）
+  - macaroni2 0.8008 / 0.9494（100/100）
+  - pcb1 0.9844 / 0.9971（100/100）
+  - pcb2 0.9852 / 0.9849（100/100）
+  - pcb3 0.9647 / 0.9864（101/100）
+  - pcb4 0.9885 / 0.9776（101/100）
+  - pipe_fryum 0.9832 / 0.9873（50/100）
+  - 7 类耗时约 22:57–23:16（每类 2.5–3.5 分钟，含推理与 CPU 像素指标）。
+- 12 类宏平均（未舍入逐类平均后舍入）：Image **0.9495**、Pixel **0.9784**；`results.md`、`results.csv`、`summary.json` 已生成，`status=COMPLETED`。
+- 与 `simplenet_visa_base` 同数据集对照（同 seed、同预处理、仅 `mix_noise` 1 vs 3）：宏平均变化 ΔImage −0.0012、ΔPixel −0.0013；逐类中 candle +0.0009/+−0.0032、fryum +0.0042/−0.0035 等均为小量波动，未显示稳定增益。该比较不用于选择超参数，正式结论以两方法完整结果为准。
+- 清理核对：各类 `subprocess/` 仅剩 `request.json`/`result.json`，无 `pixel_maps|masks`；实验目录约 1.1 GiB。
+- 依赖变更：无。未修改锁定源码；未读取新的 VisA 测试图以外的数据（测试集推理属已锁定评测计划）。
+- 已知遗留：`simplenet_summarize` 成功提示仍打印“15 类”（仅提示文案，数值按 12 类）；修复需在全部正式评测结束后进行并说明是否重锁。
+- 下一项：MVTec `simplenet_multinoise` `--stage train`（15 类）→ `seal-checkpoints` → `evaluate` → `ablation` → 汇总。
