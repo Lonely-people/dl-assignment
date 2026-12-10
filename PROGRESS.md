@@ -959,3 +959,11 @@
 
 - 已锁定：`simplenet_multinoise`（`training_config_sha256 = 35ae3321…`，`dataset=mvtec`，15 类，`save_raw_maps: false`，`gaussian_smoothing` 消融摘要 `df8541d5…`）。锁定文件与 VisA 两组的源码快照一致，锁定后未再修改 `.py`。
 - 训练在 VisA 两组完成后按顺序执行，避免 GPU 争用；15 类 8,840 步。
+
+### VisA 两组训练与 base 组评测（2026-12-10）
+
+- 两组 12 类训练均完成：每组 21,480 步、0 次 AMP 跳过；checkpoint 记录 `dataset: visa`、`epoch=40`、`completed=True`。
+- 两组 `seal-checkpoints` 完成；随后按 `--stage test` 解包 VisA 测试图与 mask（只解包、不参与训练）。
+- `simplenet_visa_base` 12 类评测完成（全部 `COMPLETED`，子进程课程指标）：Image 宏平均 **0.9507**、Pixel **0.9796**；逐类见 `runs/simplenet_visa_base/results.md`。
+- 已知措辞问题：`simplenet_summarize` 成功提示仍打印“15 类”，但 `results.md`、`results.csv` 与 `summary.json` 的类别数量与宏平均均按 12 类正确生成。因为锁定源码包含该脚本，修复须在全部正式评测结束后进行，并需说明是否重锁。
+- 中断恢复：会话结束曾留下未清理的 `subprocess/pixel_maps|masks`（约 1.1 GiB/类），已清理；改用 `setsid` 独立进程串行评测，每类进程退出自动清理临时文件。
