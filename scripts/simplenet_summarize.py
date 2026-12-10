@@ -291,7 +291,7 @@ def reuse_failure_reason(
 
 def reuse_results_markdown(rows: list[dict[str, Any]], summary: dict[str, Any]) -> str:
     full_scope = summary.get("macro_scope") == "all_15_categories"
-    mean_label = "Macro (15)" if full_scope else "Subset mean"
+    mean_label = "Macro" if full_scope else "Subset mean"
     categories = ", ".join(summary.get("subset_macro", {}).get("categories", summary.get("categories_planned", []))) or "—"
     if summary.get("status") == "COMPLETED" and "subset_macro" in summary:
         sub = summary["subset_macro"]

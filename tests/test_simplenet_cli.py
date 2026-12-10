@@ -526,3 +526,32 @@ def test_tta_summarize_full_scope_labels_macro_and_ablation_means(
     write_results_csv(tmp_path / "results.csv", rows, summary)
     csv_rows = (tmp_path / "results.csv").read_text().strip().splitlines()
     assert any(row.startswith("MACRO(15)") for row in csv_rows)
+
+
+def test_tta_reuse_markdown_does_not_double_macro_label(tmp_path: Path) -> None:
+    """全 15 类复用实验的表格主行必须是 `Macro (15)`，不能写成 `Macro (15) (15)`。"""
+    from scripts.simplenet_summarize import build_reuse_summary, reuse_results_markdown
+    from stfpm.constants import CATEGORIES
+
+    exp = tmp_path / "sn_tta"
+    base = tmp_path / "sn_base"
+    for category in CATEGORIES:
+        for root in (exp, base):
+            write_json(
+                root / category / "metrics.json",
+                {
+                    "method": "SimpleNet",
+                    "category": category,
+                    "image_auroc": 0.8,
+                    "pixel_auroc": 0.8,
+                    "n_test_good": 1,
+                    "n_test_anomaly": 1,
+                    "status": "COMPLETED",
+                },
+            )
+    summary, rows = build_reuse_summary(
+        exp, base, categories=CATEGORIES, check_lock=False
+    )
+    markdown = reuse_results_markdown(rows, summary)
+    assert "Macro (15)" in markdown
+    assert "(15) (15)" not in markdown
