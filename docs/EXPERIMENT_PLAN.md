@@ -1,5 +1,22 @@
 # 实验计划与锁定记录
 
+## SimpleNet 局部上下文残差与边界池化对照实验（`feat/simplenet-local-residual` 分支，状态：PLANNED / NOT_RUN）
+
+- **基准分支与配置**：基于 `feat/simplenet`（`d810053`，`simplenet_base`）新建分支 `feat/simplenet-local-residual`，保持骨干（`wide_resnet50_2`、`[layer2, layer3]`）、分辨率（`320×320`）、伪异常噪声（`noise_std=0.015, mix_noise=1`）、优化器/调度/轮数（`AdamW`、`epochs=40`、`batch_size=16`、`seed=42`）与推理评估规则不变，仅改变局部特征聚合方式及对应输入/Adapter 维度。
+- **混杂变量识别与隔离**：
+  - 原基线 `simplenet_base`（`feature_mode=avg_pool`）在 `3×3` 平均池化中使用 `count_include_pad=True`，全 1 特征图左上角边界池化值为 $4/9 \approx 0.4444$；
+  - 局部残差模式计算 $C = \operatorname{AvgPool}_{3\times 3}(F)$ 与 $R = F - C$ 时采用 `count_include_pad=False`（全 1 特征图左上角 $C=1.0000, R=0.0000$），避免边界零填充在平坦特征边缘产生虚假残差；
+  - 为将“局部残差表达”与“边界池化规则”两个因素解耦，保留原基线 `simplenet_base` 不变，并在正式测试前额外登记纯平均池化对照 `simplenet_avgpool_no_pad`（仅将 `count_include_pad` 设为 `false`，参数量与 `simplenet_base` 完全一致）。
+- **已登记实验矩阵（均未运行，正式执行前须逐项经 `plan` → 学生确认 → `lock --confirm-plan`）**：
+  - `simplenet_avgpool_no_pad`（`configs/simplenet_avgpool_no_pad.yaml`）：纯平均池化边界对照，`feature_mode=avg_pool`、`count_include_pad=false`、`adapter_dim=1536`，可训练参数 **3,936,256**（与 `simplenet_base` 逐参数相同）。
+  - `simplenet_local_residual`（`configs/simplenet_local_residual.yaml`）：主拼接变体，`feature_mode=local_residual_concat`（$\operatorname{Concat}(C, F-C)$，`count_include_pad=false`）、`in_dim=3072`、`adapter_dim=1536`，可训练参数 **6,295,552**。
+  - `simplenet_local_residual_matched`（`configs/simplenet_local_residual_matched.yaml`）：参数量严格匹配拼接对照，`feature_mode=local_residual_concat`、`in_dim=3072`、`adapter_dim=960`，Adapter `2,949,120` + Discriminator `987,136` = **3,936,256**（与 `simplenet_base` / `simplenet_avgpool_no_pad` 逐参数相同）。
+  - `simplenet_local_residual_abs`（`configs/simplenet_local_residual_abs.yaml`）：残差幅值拼接变体，`feature_mode=local_residual_abs_concat`（$\operatorname{Concat}(C, |F-C|)$，`count_include_pad=false`）、`adapter_dim=1536`（可训练参数 **6,295,552**，亦可覆盖 `adapter_dim=960` 做容量匹配对照）。
+  - `simplenet_local_residual_add`（`configs/simplenet_local_residual_add.yaml`）：保通道残差增强变体，`feature_mode=local_residual_add`（$C + \alpha(F-C), \alpha=2.0$，`count_include_pad=false`）、`in_dim=1536`、`adapter_dim=1536`，可训练参数 **3,936,256**（注：$\alpha=1.0$ 退化为原始特征）。
+- **目前实际状态**：仅完成代码修改、配置锁定校验、边界池化差异人工张量复现与 CPU 单元测试；**尚未运行任何正式训练或真实测试集推理**，没有可报告的测试集指标。
+
+---
+
 ## SimpleNet 正式实验与锁定记录（`feat/simplenet` 分支，状态：COMPLETED）
 
 - **实验 ID**：`simplenet_base`（配置文件 `configs/simplenet.yaml`，存储目录 `/media/nyans/OS/dl-assignment-runs/simplenet_base`，共占 **11 GiB**，保留原始 float32 `.npy` 异常图 `raw_maps_retained: true`）。

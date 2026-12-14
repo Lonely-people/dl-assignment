@@ -19,6 +19,7 @@ CONFIG_RESIDUAL_MATCHED_PATH = (
 )
 CONFIG_RESIDUAL_ABS_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_local_residual_abs.yaml"
 CONFIG_RESIDUAL_ADD_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_local_residual_add.yaml"
+CONFIG_AVGPOOL_NOPAD_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_avgpool_no_pad.yaml"
 
 
 def _raw() -> dict:
@@ -149,13 +150,18 @@ def test_layernorm_configs_are_valid_and_distinct() -> None:
 
 def test_local_residual_configs_and_validation() -> None:
     base_cfg = load_config(str(CONFIG_PATH))
+    nopad_cfg = load_config(str(CONFIG_AVGPOOL_NOPAD_PATH))
     res_cfg = load_config(str(CONFIG_RESIDUAL_PATH))
     matched_cfg = load_config(str(CONFIG_RESIDUAL_MATCHED_PATH))
     abs_cfg = load_config(str(CONFIG_RESIDUAL_ABS_PATH))
     add_cfg = load_config(str(CONFIG_RESIDUAL_ADD_PATH))
 
     assert base_cfg.feature_mode == "avg_pool"
+    assert base_cfg.count_include_pad is True
+    assert nopad_cfg.feature_mode == "avg_pool"
+    assert nopad_cfg.count_include_pad is False
     assert res_cfg.feature_mode == "local_residual_concat"
+    assert res_cfg.count_include_pad is False
     assert res_cfg.model["adapter_dim"] == 1536
     assert matched_cfg.feature_mode == "local_residual_concat"
     assert matched_cfg.model["adapter_dim"] == 960
@@ -165,23 +171,41 @@ def test_local_residual_configs_and_validation() -> None:
 
     hashes = {
         base_cfg.training_config_sha256,
+        nopad_cfg.training_config_sha256,
         res_cfg.training_config_sha256,
         matched_cfg.training_config_sha256,
         abs_cfg.training_config_sha256,
         add_cfg.training_config_sha256,
     }
-    assert len(hashes) == 5
+    assert len(hashes) == 6
 
-    # 默认 avg_pool 显式声明应保持与 simplenet_base 相同哈希
+    # 默认 avg_pool / count_include_pad=true 显式声明应保持与 simplenet_base 相同哈希
     raw = _raw()
     raw["model"]["feature_mode"] = "avg_pool"
+    raw["model"]["count_include_pad"] = True
     assert validate_config(raw).training_config_sha256 == base_cfg.training_config_sha256
+
+    # 局部残差显式写 count_include_pad=false 应保持与省略相同哈希
+    raw_res = yaml.safe_load(CONFIG_RESIDUAL_PATH.read_text(encoding="utf-8"))
+    raw_res["model"]["count_include_pad"] = False
+    assert validate_config(raw_res).training_config_sha256 == res_cfg.training_config_sha256
 
     # 非法组合校验
     raw = _raw()
     raw["model"]["feature_mode"] = "local_residual_concat"
     raw["model"]["patch_size"] = 1
     with pytest.raises(ConfigError, match="patch_size >= 3"):
+        validate_config(raw)
+
+    raw = _raw()
+    raw["model"]["feature_mode"] = "local_residual_concat"
+    raw["model"]["count_include_pad"] = True
+    with pytest.raises(ConfigError, match="count_include_pad=false"):
+        validate_config(raw)
+
+    raw = _raw()
+    raw["model"]["count_include_pad"] = "false"
+    with pytest.raises(ConfigError, match="布尔值"):
         validate_config(raw)
 
     raw = _raw()

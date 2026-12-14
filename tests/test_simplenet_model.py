@@ -202,10 +202,20 @@ def test_local_residual_aggregator_shapes_and_validation() -> None:
     agg_add = PatchAggregator(("layer2", "layer3"), patch_size=3, feature_mode="local_residual_add", residual_alpha=2.0)
     assert agg_add(feats).shape == (2, 1536, 40, 40)
 
+    # 边界池化对比：全 1 特征图左上角在 count_include_pad=True 时为 4/9，在 False 时为 1.0
+    ones = {"layer2": torch.ones(1, 1, 5, 5)}
+    agg_pad = PatchAggregator(("layer2",), patch_size=3, feature_mode="avg_pool", count_include_pad=True)
+    agg_nopad = PatchAggregator(("layer2",), patch_size=3, feature_mode="avg_pool", count_include_pad=False)
+    assert agg_pad(ones)[0, 0, 0, 0].item() == pytest.approx(4.0 / 9.0, abs=1e-6)
+    assert agg_nopad(ones)[0, 0, 0, 0].item() == pytest.approx(1.0, abs=1e-6)
+    assert agg_nopad(ones).shape == (1, 1, 5, 5)
+
     with pytest.raises(ValueError, match="patch_size >= 3"):
         PatchAggregator(("layer2", "layer3"), patch_size=1, feature_mode="local_residual_concat")
     with pytest.raises(ValueError, match="feature_mode"):
         PatchAggregator(("layer2", "layer3"), patch_size=3, feature_mode="unknown_mode")
+    with pytest.raises(ValueError, match="count_include_pad=False"):
+        PatchAggregator(("layer2", "layer3"), patch_size=3, feature_mode="local_residual_concat", count_include_pad=True)
 
 
 def test_local_residual_parameter_counts_and_matched_control() -> None:

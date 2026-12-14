@@ -200,6 +200,7 @@ class PatchAggregator(nn.Module):
         *,
         feature_mode: str = "avg_pool",
         residual_alpha: float = 2.0,
+        count_include_pad: bool | None = None,
     ) -> None:
         super().__init__()
         layer_tuple = tuple(layers)
@@ -213,10 +214,19 @@ class PatchAggregator(nn.Module):
             raise ValueError(f"feature_mode={feature_mode!r} 需要 patch_size >= 3，收到 {patch_size!r}")
         if not math.isfinite(residual_alpha) or residual_alpha <= 0:
             raise ValueError(f"residual_alpha 必须是正有限数，收到 {residual_alpha!r}")
+        if count_include_pad is None:
+            resolved_count_include_pad = feature_mode == "avg_pool"
+        else:
+            if not isinstance(count_include_pad, bool):
+                raise ValueError(f"count_include_pad 必须是布尔值，收到 {count_include_pad!r}")
+            if feature_mode != "avg_pool" and count_include_pad:
+                raise ValueError(f"feature_mode={feature_mode!r} 要求 count_include_pad=False")
+            resolved_count_include_pad = count_include_pad
         self.layers = layer_tuple
         self.patch_size = int(patch_size)
         self.feature_mode = feature_mode
         self.residual_alpha = float(residual_alpha)
+        self.count_include_pad = resolved_count_include_pad
         self.channel_multiplier = (
             2 if feature_mode in ("local_residual_concat", "local_residual_abs_concat") else 1
         )
@@ -235,7 +245,7 @@ class PatchAggregator(nn.Module):
                         kernel_size=self.patch_size,
                         stride=1,
                         padding=pad,
-                        count_include_pad=True,
+                        count_include_pad=self.count_include_pad,
                     )
             else:
                 feat = local_residual_features(
@@ -308,6 +318,7 @@ class SimpleNet(nn.Module):
         patch_size: int = 3,
         feature_mode: str = "avg_pool",
         residual_alpha: float = 2.0,
+        count_include_pad: bool | None = None,
         adapter_dim: int | None = None,
         adapter_bias: bool = False,
         discriminator_hidden_dim: int = 1024,
@@ -328,6 +339,7 @@ class SimpleNet(nn.Module):
             patch_size=patch_size,
             feature_mode=feature_mode,
             residual_alpha=residual_alpha,
+            count_include_pad=count_include_pad,
         )
         raw_dim = sum(spec.channels[name] for name in layer_tuple)
         in_dim = raw_dim * self.aggregator.channel_multiplier
@@ -343,6 +355,7 @@ class SimpleNet(nn.Module):
         self.adapter_dim = out_dim
         self.feature_mode = self.aggregator.feature_mode
         self.residual_alpha = self.aggregator.residual_alpha
+        self.count_include_pad = self.aggregator.count_include_pad
         self.discriminator_norm = self.discriminator.norm_type
         self.noise_std = float(noise_std)
         self.mix_noise = int(mix_noise)
@@ -415,6 +428,7 @@ def build_simplenet(
     patch_size: int = 3,
     feature_mode: str = "avg_pool",
     residual_alpha: float = 2.0,
+    count_include_pad: bool | None = None,
     adapter_dim: int | None = None,
     adapter_bias: bool = False,
     discriminator_hidden_dim: int = 1024,
@@ -430,6 +444,7 @@ def build_simplenet(
         patch_size=patch_size,
         feature_mode=feature_mode,
         residual_alpha=residual_alpha,
+        count_include_pad=count_include_pad,
         adapter_dim=adapter_dim,
         adapter_bias=adapter_bias,
         discriminator_hidden_dim=discriminator_hidden_dim,

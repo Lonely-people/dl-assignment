@@ -38,6 +38,7 @@ _MODEL_KEYS = {
     "patch_size",
     "feature_mode",
     "residual_alpha",
+    "count_include_pad",
     "adapter_dim",
     "adapter_bias",
     "discriminator_hidden_dim",
@@ -45,7 +46,7 @@ _MODEL_KEYS = {
     "noise_std",
     "mix_noise",
 }
-_OPTIONAL_MODEL_KEYS = {"discriminator_norm", "feature_mode", "residual_alpha"}
+_OPTIONAL_MODEL_KEYS = {"discriminator_norm", "feature_mode", "residual_alpha", "count_include_pad"}
 _FEATURE_MODES = (
     "avg_pool",
     "local_residual_concat",
@@ -228,6 +229,16 @@ def _validate_model(section: dict[str, Any]) -> dict[str, Any]:
         if "residual_alpha" in section:
             raise ConfigError("model.residual_alpha 仅在 model.feature_mode == 'local_residual_add' 时有效")
         residual_alpha = None
+    default_count_include_pad = feature_mode == "avg_pool"
+    if "count_include_pad" in section:
+        raw_cip = section["count_include_pad"]
+        if not isinstance(raw_cip, bool):
+            raise ConfigError("model.count_include_pad 必须是布尔值。")
+        if feature_mode != "avg_pool" and raw_cip:
+            raise ConfigError(f"model.feature_mode={feature_mode!r} 要求 model.count_include_pad=false")
+        count_include_pad = raw_cip
+    else:
+        count_include_pad = default_count_include_pad
     adapter_dim = section["adapter_dim"]
     if adapter_dim is not None and (not _is_int(adapter_dim) or adapter_dim <= 0):
         raise ConfigError(f"model.adapter_dim 必须是正整数或 null，收到 {adapter_dim!r}")
@@ -259,11 +270,13 @@ def _validate_model(section: dict[str, Any]) -> dict[str, Any]:
     # 仅非默认归一化写入模型哈希，确保原有 batchnorm 配置的 training_config_sha256 不变。
     if norm_type != "batchnorm":
         validated["discriminator_norm"] = norm_type
-    # 仅非默认局部特征模式写入模型哈希，确保原有 avg_pool 基线配置的 training_config_sha256 不变。
+    # 仅非默认局部特征模式或非默认边界池化设置写入模型哈希，确保既有基线配置哈希不变。
     if feature_mode != "avg_pool":
         validated["feature_mode"] = feature_mode
         if residual_alpha is not None:
             validated["residual_alpha"] = residual_alpha
+    if count_include_pad != default_count_include_pad:
+        validated["count_include_pad"] = count_include_pad
     return validated
 
 
@@ -458,6 +471,12 @@ class Config:
     @property
     def residual_alpha(self) -> float:
         return float(self.model.get("residual_alpha", 2.0))
+
+    @property
+    def count_include_pad(self) -> bool:
+        if "count_include_pad" in self.model:
+            return bool(self.model["count_include_pad"])
+        return self.feature_mode == "avg_pool"
 
     def ablation(self, name: str) -> dict[str, Any]:
         for entry in self.ablations:

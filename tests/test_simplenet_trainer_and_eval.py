@@ -68,6 +68,7 @@ def _random_backbone(monkeypatch: pytest.MonkeyPatch):
             patch_size=model_cfg["patch_size"],
             feature_mode=config.feature_mode,
             residual_alpha=config.residual_alpha,
+            count_include_pad=config.count_include_pad,
             adapter_dim=model_cfg["adapter_dim"],
             adapter_bias=model_cfg["adapter_bias"],
             discriminator_hidden_dim=model_cfg["discriminator_hidden_dim"],
@@ -207,3 +208,47 @@ def test_local_residual_train_and_eval_roundtrip(tmp_path: Path) -> None:
     )
     assert metrics["status"] == "COMPLETED"
     assert metrics["feature_mode"] == "local_residual_concat"
+    assert metrics["count_include_pad"] is False
+
+
+def test_avgpool_no_pad_control_roundtrip(tmp_path: Path) -> None:
+    root = _build_data_root(tmp_path, n_train=4)
+    raw = yaml.safe_load((Path(__file__).parents[1] / "configs" / "simplenet_avgpool_no_pad.yaml").read_text())
+    raw["data"]["image_size"] = [32, 32]
+    raw["model"].update(
+        {
+            "backbone": "resnet18",
+            "adapter_dim": None,
+            "discriminator_hidden_dim": 64,
+        }
+    )
+    raw["train"].update({"epochs": 1, "batch_size": 2, "num_workers": 0, "amp": False})
+    raw["eval"]["batch_size"] = 2
+    raw["experiment"]["name"] = "simplenet_nopad_test"
+    cfg_path = tmp_path / "nopad_cfg.yaml"
+    cfg_path.write_text(yaml.safe_dump(raw))
+    config = load_config(str(cfg_path))
+
+    run_dir = tmp_path / "runs" / "simplenet_nopad_test" / CATEGORY
+    train_category(config, root, CATEGORY, run_dir, device="cpu")
+    summary = json.loads((run_dir / "train_summary.json").read_text())
+    assert summary["feature_mode"] == "avg_pool"
+    assert summary["count_include_pad"] is False
+
+    ckpt_path = run_dir / "checkpoints" / "last.pt"
+    ckpt = torch.load(ckpt_path, weights_only=False)
+    ckpt["backbone"]["source"] = "torchvision/resnet18/ResNet18_Weights.IMAGENET1K_V1"
+    torch.save(ckpt, ckpt_path)
+
+    metrics = evaluate_category(
+        config,
+        root,
+        CATEGORY,
+        ckpt_path,
+        run_dir,
+        device="cpu",
+        backbone=BackboneExtractor.random_for_test("resnet18"),
+    )
+    assert metrics["status"] == "COMPLETED"
+    assert metrics["feature_mode"] == "avg_pool"
+    assert metrics["count_include_pad"] is False
