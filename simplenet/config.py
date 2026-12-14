@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Mapping
@@ -35,6 +36,8 @@ _MODEL_KEYS = {
     "backbone_weights",
     "layers",
     "patch_size",
+    "feature_mode",
+    "residual_alpha",
     "adapter_dim",
     "adapter_bias",
     "discriminator_hidden_dim",
@@ -42,7 +45,13 @@ _MODEL_KEYS = {
     "noise_std",
     "mix_noise",
 }
-_OPTIONAL_MODEL_KEYS = {"discriminator_norm"}
+_OPTIONAL_MODEL_KEYS = {"discriminator_norm", "feature_mode", "residual_alpha"}
+_FEATURE_MODES = (
+    "avg_pool",
+    "local_residual_concat",
+    "local_residual_abs_concat",
+    "local_residual_add",
+)
 _NORM_TYPES = ("batchnorm", "layernorm")
 _TRAIN_KEYS = {
     "epochs",
@@ -90,7 +99,11 @@ def _is_int(value: Any) -> bool:
 
 
 def _is_number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
 
 
 def _require_section(
@@ -201,6 +214,20 @@ def _validate_model(section: dict[str, Any]) -> dict[str, Any]:
     patch_size = section["patch_size"]
     if not _is_int(patch_size) or patch_size <= 0 or patch_size % 2 == 0:
         raise ConfigError(f"model.patch_size 必须是正奇数（如 1 或 3），收到 {patch_size!r}")
+    feature_mode = _require_choice(
+        section.get("feature_mode", "avg_pool"),
+        _FEATURE_MODES,
+        "model.feature_mode",
+    )
+    if feature_mode != "avg_pool" and patch_size < 3:
+        raise ConfigError(f"model.feature_mode={feature_mode!r} 需要 patch_size >= 3，收到 {patch_size!r}")
+    if feature_mode == "local_residual_add":
+        raw_alpha = section.get("residual_alpha", 2.0)
+        residual_alpha: float | None = _require_number(raw_alpha, "model.residual_alpha", positive=True)
+    else:
+        if "residual_alpha" in section:
+            raise ConfigError("model.residual_alpha 仅在 model.feature_mode == 'local_residual_add' 时有效")
+        residual_alpha = None
     adapter_dim = section["adapter_dim"]
     if adapter_dim is not None and (not _is_int(adapter_dim) or adapter_dim <= 0):
         raise ConfigError(f"model.adapter_dim 必须是正整数或 null，收到 {adapter_dim!r}")
@@ -232,6 +259,11 @@ def _validate_model(section: dict[str, Any]) -> dict[str, Any]:
     # 仅非默认归一化写入模型哈希，确保原有 batchnorm 配置的 training_config_sha256 不变。
     if norm_type != "batchnorm":
         validated["discriminator_norm"] = norm_type
+    # 仅非默认局部特征模式写入模型哈希，确保原有 avg_pool 基线配置的 training_config_sha256 不变。
+    if feature_mode != "avg_pool":
+        validated["feature_mode"] = feature_mode
+        if residual_alpha is not None:
+            validated["residual_alpha"] = residual_alpha
     return validated
 
 
@@ -418,6 +450,14 @@ class Config:
     @property
     def discriminator_norm(self) -> str:
         return str(self.model.get("discriminator_norm", "batchnorm"))
+
+    @property
+    def feature_mode(self) -> str:
+        return str(self.model.get("feature_mode", "avg_pool"))
+
+    @property
+    def residual_alpha(self) -> float:
+        return float(self.model.get("residual_alpha", 2.0))
 
     def ablation(self, name: str) -> dict[str, Any]:
         for entry in self.ablations:

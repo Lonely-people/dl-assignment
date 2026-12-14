@@ -1,0 +1,59 @@
+experiment:
+  name: simplenet_local_residual_matched
+  seed: 42
+
+data:
+  image_size: [320, 320]  # [H, W]
+  train_split: train/good
+  validation: none
+  train_augmentation: none
+  mean: [0.485, 0.456, 0.406]
+  std: [0.229, 0.224, 0.225]
+  interpolation: bilinear
+
+model:
+  backbone: wide_resnet50_2
+  backbone_weights: IMAGENET1K_V1
+  layers: [layer2, layer3]
+  patch_size: 3
+  # 参数量严格匹配对照：Concat(C, R) 输入 3072 维，adapter_dim=960
+  # Adapter(3072*960=2,949,120) + Discriminator(960*1024+4096=987,136) = 3,936,256（与 simplenet_base 完全相等）
+  feature_mode: local_residual_concat
+  adapter_dim: 960
+  adapter_bias: false
+  discriminator_hidden_dim: 1024
+  noise_std: 0.015
+  mix_noise: 1
+
+train:
+  epochs: 40
+  batch_size: 16
+  drop_last: true
+  optimizer: adamw
+  learning_rate: 0.0001
+  discriminator_lr_mult: 2.0
+  weight_decay: 0.00001
+  betas: [0.9, 0.999]
+  scheduler: cosine
+  min_lr: 0.000001
+  th_plus: 0.5
+  th_minus: -0.5
+  amp: true
+  num_workers: 2
+  checkpoint_rule: last_epoch
+  save_every: 10
+
+eval:
+  batch_size: 8
+  amp: false
+  interpolation: bilinear
+  align_corners: false
+  gaussian_sigma: 0.0
+  image_score: max_after_restore
+  save_raw_maps: true
+
+ablation:
+  - name: gaussian_smoothing
+    categories: [bottle, carpet, screw]
+    gaussian_sigma: 4.0
+    reuse_baseline_checkpoint: true

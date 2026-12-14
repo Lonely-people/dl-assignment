@@ -11,8 +11,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Callable, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
+import math
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -26,6 +27,12 @@ from torchvision.models import (
 from stfpm.constants import LAYERS
 
 RANDOM_BACKBONE_SOURCE = "random/unit-test-only"
+FEATURE_MODES: tuple[str, ...] = (
+    "avg_pool",
+    "local_residual_concat",
+    "local_residual_abs_concat",
+    "local_residual_add",
+)
 
 
 @dataclass(frozen=True)
@@ -144,18 +151,75 @@ class BackboneExtractor(nn.Module):
             return self.trunk(x)
 
 
-class PatchAggregator(nn.Module):
-    """局部邻域平均聚合 + 多尺度双线性对齐拼接（无参数）。"""
+def local_residual_features(
+    features: torch.Tensor,
+    *,
+    patch_size: int = 3,
+    mode: str = "local_residual_concat",
+    alpha: float = 2.0,
+) -> torch.Tensor:
+    """计算局部上下文与局部残差特征，消除边缘零填充对残差的伪影。
 
-    def __init__(self, layers: Iterable[str], patch_size: int = 3) -> None:
+    - ``local_residual_concat``: ``Concat(C, F - C)``，通道翻倍；
+    - ``local_residual_abs_concat``: ``Concat(C, |F - C|)``，通道翻倍；
+    - ``local_residual_add``: ``C + alpha * (F - C)``，保持原通道数（``alpha=1`` 时退化为原特征）。
+    """
+    if features.ndim != 4:
+        raise ValueError(f"local_residual_features 期望 [B, C, H, W]，收到 {tuple(features.shape)}")
+    if patch_size < 3 or patch_size % 2 == 0:
+        raise ValueError(f"局部残差特征需要 >= 3 的正奇数 patch_size，收到 {patch_size!r}")
+    if mode not in ("local_residual_concat", "local_residual_abs_concat", "local_residual_add"):
+        raise ValueError(f"不支持的局部残差模式 {mode!r}")
+    if not math.isfinite(alpha) or alpha <= 0:
+        raise ValueError(f"residual_alpha 必须是正有限数，收到 {alpha!r}")
+
+    pad = patch_size // 2
+    context = F.avg_pool2d(
+        features,
+        kernel_size=patch_size,
+        stride=1,
+        padding=pad,
+        count_include_pad=False,
+    )
+    residual = features - context
+    if mode == "local_residual_abs_concat":
+        residual = residual.abs()
+        return torch.cat([context, residual], dim=1)
+    if mode == "local_residual_concat":
+        return torch.cat([context, residual], dim=1)
+    return context + float(alpha) * residual
+
+
+class PatchAggregator(nn.Module):
+    """局部邻域聚合（均值池化或局部上下文残差）+ 多尺度双线性对齐拼接（无参数）。"""
+
+    def __init__(
+        self,
+        layers: Iterable[str],
+        patch_size: int = 3,
+        *,
+        feature_mode: str = "avg_pool",
+        residual_alpha: float = 2.0,
+    ) -> None:
         super().__init__()
         layer_tuple = tuple(layers)
         if not layer_tuple:
             raise ValueError("layers 不能为空")
         if patch_size <= 0 or patch_size % 2 == 0:
             raise ValueError(f"patch_size 必须是正奇数，收到 {patch_size!r}")
+        if feature_mode not in FEATURE_MODES:
+            raise ValueError(f"不支持的 feature_mode {feature_mode!r}；可选 {list(FEATURE_MODES)}")
+        if feature_mode != "avg_pool" and patch_size < 3:
+            raise ValueError(f"feature_mode={feature_mode!r} 需要 patch_size >= 3，收到 {patch_size!r}")
+        if not math.isfinite(residual_alpha) or residual_alpha <= 0:
+            raise ValueError(f"residual_alpha 必须是正有限数，收到 {residual_alpha!r}")
         self.layers = layer_tuple
         self.patch_size = int(patch_size)
+        self.feature_mode = feature_mode
+        self.residual_alpha = float(residual_alpha)
+        self.channel_multiplier = (
+            2 if feature_mode in ("local_residual_concat", "local_residual_abs_concat") else 1
+        )
 
     def forward(self, features: Mapping[str, torch.Tensor]) -> torch.Tensor:
         pooled: list[torch.Tensor] = []
@@ -164,13 +228,21 @@ class PatchAggregator(nn.Module):
             if name not in features:
                 raise KeyError(f"特征中缺少层 {name!r}")
             feat = features[name]
-            if self.patch_size > 1:
-                feat = F.avg_pool2d(
+            if self.feature_mode == "avg_pool":
+                if self.patch_size > 1:
+                    feat = F.avg_pool2d(
+                        feat,
+                        kernel_size=self.patch_size,
+                        stride=1,
+                        padding=pad,
+                        count_include_pad=True,
+                    )
+            else:
+                feat = local_residual_features(
                     feat,
-                    kernel_size=self.patch_size,
-                    stride=1,
-                    padding=pad,
-                    count_include_pad=True,
+                    patch_size=self.patch_size,
+                    mode=self.feature_mode,
+                    alpha=self.residual_alpha,
                 )
             pooled.append(feat)
         # 对齐到所选层中最高空间分辨率（即最浅层尺寸）
@@ -234,6 +306,8 @@ class SimpleNet(nn.Module):
         *,
         layers: Iterable[str] = ("layer2", "layer3"),
         patch_size: int = 3,
+        feature_mode: str = "avg_pool",
+        residual_alpha: float = 2.0,
         adapter_dim: int | None = None,
         adapter_bias: bool = False,
         discriminator_hidden_dim: int = 1024,
@@ -248,18 +322,27 @@ class SimpleNet(nn.Module):
         if mix_noise <= 0:
             raise ValueError(f"mix_noise 必须是正整数，收到 {mix_noise!r}")
 
-        in_dim = sum(spec.channels[name] for name in layer_tuple)
+        self.backbone = backbone
+        self.aggregator = PatchAggregator(
+            layer_tuple,
+            patch_size=patch_size,
+            feature_mode=feature_mode,
+            residual_alpha=residual_alpha,
+        )
+        raw_dim = sum(spec.channels[name] for name in layer_tuple)
+        in_dim = raw_dim * self.aggregator.channel_multiplier
         out_dim = in_dim if adapter_dim is None else int(adapter_dim)
 
-        self.backbone = backbone
-        self.aggregator = PatchAggregator(layer_tuple, patch_size=patch_size)
         self.adapter = FeatureAdapter(in_dim, out_dim, bias=adapter_bias)
         self.discriminator = Discriminator(
             out_dim, hidden_dim=discriminator_hidden_dim, norm_type=discriminator_norm
         )
         self.layers = layer_tuple
+        self.raw_dim = raw_dim
         self.in_dim = in_dim
         self.adapter_dim = out_dim
+        self.feature_mode = self.aggregator.feature_mode
+        self.residual_alpha = self.aggregator.residual_alpha
         self.discriminator_norm = self.discriminator.norm_type
         self.noise_std = float(noise_std)
         self.mix_noise = int(mix_noise)
@@ -330,6 +413,8 @@ def build_simplenet(
     backbone_name: str = "wide_resnet50_2",
     layers: Iterable[str] = ("layer2", "layer3"),
     patch_size: int = 3,
+    feature_mode: str = "avg_pool",
+    residual_alpha: float = 2.0,
     adapter_dim: int | None = None,
     adapter_bias: bool = False,
     discriminator_hidden_dim: int = 1024,
@@ -343,6 +428,8 @@ def build_simplenet(
         extractor,
         layers=layers,
         patch_size=patch_size,
+        feature_mode=feature_mode,
+        residual_alpha=residual_alpha,
         adapter_dim=adapter_dim,
         adapter_bias=adapter_bias,
         discriminator_hidden_dim=discriminator_hidden_dim,

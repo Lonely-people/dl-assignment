@@ -3,6 +3,7 @@
 from .config import Config, ConfigError, dump_resolved, load_config, validate_config
 from .model import (
     BACKBONE_SPECS,
+    FEATURE_MODES,
     RANDOM_BACKBONE_SOURCE,
     BackboneExtractor,
     Discriminator,
@@ -11,6 +12,7 @@ from .model import (
     SimpleNet,
     build_simplenet,
     count_trainable_parameters,
+    local_residual_features,
 )
 
 __all__ = [
@@ -19,6 +21,7 @@ __all__ = [
     "Config",
     "ConfigError",
     "Discriminator",
+    "FEATURE_MODES",
     "FeatureAdapter",
     "PatchAggregator",
     "RANDOM_BACKBONE_SOURCE",
@@ -27,5 +30,6 @@ __all__ = [
     "count_trainable_parameters",
     "dump_resolved",
     "load_config",
+    "local_residual_features",
     "validate_config",
 ]

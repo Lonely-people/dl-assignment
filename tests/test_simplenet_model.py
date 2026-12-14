@@ -14,6 +14,7 @@ from simplenet.model import (
     SimpleNet,
     build_simplenet,
     count_trainable_parameters,
+    local_residual_features,
 )
 
 INPUT_HW = (320, 320)
@@ -158,3 +159,114 @@ def test_predict_patch_scores_is_deterministic() -> None:
     assert s1.shape == (2, 1, 8, 8)
     assert s1.dtype == torch.float32
     assert torch.equal(s1, s2)
+
+
+def test_local_residual_features_math_and_borders() -> None:
+    # 常数特征图在边缘也应保持零残差（count_include_pad=False）
+    const = torch.full((1, 2, 5, 5), 3.0)
+    out_const = local_residual_features(const, patch_size=3, mode="local_residual_concat")
+    assert out_const.shape == (1, 4, 5, 5)
+    assert torch.allclose(out_const[:, :2], torch.full((1, 2, 5, 5), 3.0))
+    assert torch.allclose(out_const[:, 2:], torch.zeros((1, 2, 5, 5)))
+
+    # 3x3 中心突变样本：[1,1,1; 1,5,1; 1,1,1]
+    spike = torch.ones((1, 1, 3, 3))
+    spike[0, 0, 1, 1] = 5.0
+    out_signed = local_residual_features(spike, patch_size=3, mode="local_residual_concat")
+    assert out_signed[0, 0, 1, 1].item() == pytest.approx(13.0 / 9.0, abs=1e-6)
+    assert out_signed[0, 1, 1, 1].item() == pytest.approx(32.0 / 9.0, abs=1e-6)
+    # 邻域像素相对含中心 5.0 的局部均值呈现负残差，abs 版本取幅值后为正
+    assert out_signed[0, 1, 0, 1].item() < 0.0
+    out_abs = local_residual_features(spike, patch_size=3, mode="local_residual_abs_concat")
+    assert torch.allclose(out_abs[:, 1:], out_signed[:, 1:].abs())
+
+    # alpha=1.0 退化为原始特征；alpha=2.0 增强中心突变
+    out_alpha1 = local_residual_features(spike, patch_size=3, mode="local_residual_add", alpha=1.0)
+    assert torch.allclose(out_alpha1, spike, atol=1e-6)
+    out_alpha2 = local_residual_features(spike, patch_size=3, mode="local_residual_add", alpha=2.0)
+    assert out_alpha2.shape == spike.shape
+    assert out_alpha2[0, 0, 1, 1].item() == pytest.approx(13.0 / 9.0 + 2.0 * (32.0 / 9.0), abs=1e-6)
+
+
+def test_local_residual_aggregator_shapes_and_validation() -> None:
+    trunk = ResNetTrunk("wide_resnet50_2").eval()
+    x = torch.randn(2, 3, *INPUT_HW, generator=torch.Generator().manual_seed(7))
+    with torch.no_grad():
+        feats = trunk(x)
+
+    for mode in ("local_residual_concat", "local_residual_abs_concat"):
+        agg = PatchAggregator(("layer2", "layer3"), patch_size=3, feature_mode=mode)
+        out = agg(feats)
+        assert out.shape == (2, 3072, 40, 40)
+
+    agg_add = PatchAggregator(("layer2", "layer3"), patch_size=3, feature_mode="local_residual_add", residual_alpha=2.0)
+    assert agg_add(feats).shape == (2, 1536, 40, 40)
+
+    with pytest.raises(ValueError, match="patch_size >= 3"):
+        PatchAggregator(("layer2", "layer3"), patch_size=1, feature_mode="local_residual_concat")
+    with pytest.raises(ValueError, match="feature_mode"):
+        PatchAggregator(("layer2", "layer3"), patch_size=3, feature_mode="unknown_mode")
+
+
+def test_local_residual_parameter_counts_and_matched_control() -> None:
+    baseline = SimpleNet(
+        BackboneExtractor.random_for_test("wide_resnet50_2"),
+        layers=("layer2", "layer3"),
+        patch_size=3,
+        adapter_dim=1536,
+        adapter_bias=False,
+        discriminator_hidden_dim=1024,
+    )
+    concat_model = SimpleNet(
+        BackboneExtractor.random_for_test("wide_resnet50_2"),
+        layers=("layer2", "layer3"),
+        patch_size=3,
+        feature_mode="local_residual_concat",
+        adapter_dim=1536,
+        adapter_bias=False,
+        discriminator_hidden_dim=1024,
+    )
+    matched_model = SimpleNet(
+        BackboneExtractor.random_for_test("wide_resnet50_2"),
+        layers=("layer2", "layer3"),
+        patch_size=3,
+        feature_mode="local_residual_concat",
+        adapter_dim=960,
+        adapter_bias=False,
+        discriminator_hidden_dim=1024,
+    )
+    add_model = SimpleNet(
+        BackboneExtractor.random_for_test("wide_resnet50_2"),
+        layers=("layer2", "layer3"),
+        patch_size=3,
+        feature_mode="local_residual_add",
+        residual_alpha=2.0,
+        adapter_dim=1536,
+        adapter_bias=False,
+        discriminator_hidden_dim=1024,
+    )
+    assert count_trainable_parameters(concat_model) == 6_295_552
+    assert count_trainable_parameters(matched_model) == count_trainable_parameters(baseline) == 3_936_256
+    assert count_trainable_parameters(add_model) == count_trainable_parameters(baseline) == 3_936_256
+
+    # 验证 local_residual_concat 前向与反向仅更新 Adapter 和 Discriminator
+    backbone = BackboneExtractor.random_for_test("resnet18")
+    small = build_simplenet(
+        backbone_name="resnet18",
+        layers=("layer2", "layer3"),
+        patch_size=3,
+        feature_mode="local_residual_concat",
+        adapter_dim=256,
+        discriminator_hidden_dim=64,
+        backbone=backbone,
+    )
+    assert small.in_dim == 768
+    x = torch.randn(2, 3, 64, 64, generator=torch.Generator().manual_seed(9))
+    small.train()
+    t_logits, f_logits = small.forward_train(x)
+    loss, _ = simplenet_loss(t_logits, f_logits)
+    loss.backward()
+    assert all(p.grad is not None and torch.isfinite(p.grad).all() for p in small.adapter.parameters())
+    assert count_trainable_parameters(small.backbone) == 0
+    scores = small.predict_patch_scores(x)
+    assert scores.shape == (2, 1, 8, 8)

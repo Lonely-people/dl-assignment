@@ -13,6 +13,12 @@ CONFIG_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet.yaml"
 CONFIG_384_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_384.yaml"
 CONFIG_LN_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_layernorm.yaml"
 CONFIG_LN_384_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_layernorm_384.yaml"
+CONFIG_RESIDUAL_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_local_residual.yaml"
+CONFIG_RESIDUAL_MATCHED_PATH = (
+    Path(__file__).resolve().parents[1] / "configs" / "simplenet_local_residual_matched.yaml"
+)
+CONFIG_RESIDUAL_ABS_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_local_residual_abs.yaml"
+CONFIG_RESIDUAL_ADD_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_local_residual_add.yaml"
 
 
 def _raw() -> dict:
@@ -139,3 +145,57 @@ def test_layernorm_configs_are_valid_and_distinct() -> None:
     assert ln_384_cfg.image_size == (384, 384)
     assert ln_384_cfg.training_config_sha256 == res384_cfg.training_config_sha256
     assert ln_cfg.training_config_sha256 != ln_384_cfg.training_config_sha256
+
+
+def test_local_residual_configs_and_validation() -> None:
+    base_cfg = load_config(str(CONFIG_PATH))
+    res_cfg = load_config(str(CONFIG_RESIDUAL_PATH))
+    matched_cfg = load_config(str(CONFIG_RESIDUAL_MATCHED_PATH))
+    abs_cfg = load_config(str(CONFIG_RESIDUAL_ABS_PATH))
+    add_cfg = load_config(str(CONFIG_RESIDUAL_ADD_PATH))
+
+    assert base_cfg.feature_mode == "avg_pool"
+    assert res_cfg.feature_mode == "local_residual_concat"
+    assert res_cfg.model["adapter_dim"] == 1536
+    assert matched_cfg.feature_mode == "local_residual_concat"
+    assert matched_cfg.model["adapter_dim"] == 960
+    assert abs_cfg.feature_mode == "local_residual_abs_concat"
+    assert add_cfg.feature_mode == "local_residual_add"
+    assert add_cfg.residual_alpha == pytest.approx(2.0)
+
+    hashes = {
+        base_cfg.training_config_sha256,
+        res_cfg.training_config_sha256,
+        matched_cfg.training_config_sha256,
+        abs_cfg.training_config_sha256,
+        add_cfg.training_config_sha256,
+    }
+    assert len(hashes) == 5
+
+    # 默认 avg_pool 显式声明应保持与 simplenet_base 相同哈希
+    raw = _raw()
+    raw["model"]["feature_mode"] = "avg_pool"
+    assert validate_config(raw).training_config_sha256 == base_cfg.training_config_sha256
+
+    # 非法组合校验
+    raw = _raw()
+    raw["model"]["feature_mode"] = "local_residual_concat"
+    raw["model"]["patch_size"] = 1
+    with pytest.raises(ConfigError, match="patch_size >= 3"):
+        validate_config(raw)
+
+    raw = _raw()
+    raw["model"]["residual_alpha"] = 2.0
+    with pytest.raises(ConfigError, match="residual_alpha"):
+        validate_config(raw)
+
+    raw = _raw()
+    raw["model"]["feature_mode"] = "local_residual_add"
+    raw["model"]["residual_alpha"] = 0.0
+    with pytest.raises(ConfigError, match="residual_alpha"):
+        validate_config(raw)
+
+    raw = _raw()
+    raw["model"]["feature_mode"] = "invalid_mode"
+    with pytest.raises(ConfigError, match="feature_mode"):
+        validate_config(raw)
