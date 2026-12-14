@@ -1,3 +1,37 @@
+## SimpleNet 局部上下文残差与边界池化对照全量实验（2026-12-15，`feat/simplenet-local-residual`）
+
+- 状态：DONE（学生确认的核心 3 组对照 `simplenet_avgpool_no_pad`、`simplenet_local_residual`、`simplenet_local_residual_matched` 均已完成 `plan` → `lock --confirm-plan` → `train` → `seal-checkpoints` → `evaluate` → `ablation` → `simplenet_summarize`，`lock_check_error: null`；其余 2 组变体 `simplenet_local_residual_abs`、`simplenet_local_residual_add` 处于 `NOT_RUN`）。
+- 存储位置：`--runs-dir /media/nyans/OS/dl-assignment-runs/`（`simplenet_avgpool_no_pad` **3.4G**、`simplenet_local_residual` **5.3G**、`simplenet_local_residual_matched` **3.4G**；遵循学生确认将 3 组配置的 `eval.save_raw_maps` 设为 `false`，`raw_maps_retained: false`，课程指标仍由独立子进程按全像素计算；`/media/nyans/OS` 当前剩余 **18G**）。
+- 执行命令（真实运行，均 exit 0）：
+  ```bash
+  # 1) simplenet_avgpool_no_pad（count_include_pad=false 纯平均池化边界对照，3,936,256 params，amp=true）
+  uv run --locked --no-sync python -m scripts.simplenet_run_all --stage plan --config configs/simplenet_avgpool_no_pad.yaml --data-root dataset1 --experiment-id simplenet_avgpool_no_pad --runs-dir /media/nyans/OS/dl-assignment-runs
+  uv run --locked --no-sync python -m scripts.simplenet_run_all --stage lock --config configs/simplenet_avgpool_no_pad.yaml --data-root dataset1 --experiment-id simplenet_avgpool_no_pad --runs-dir /media/nyans/OS/dl-assignment-runs --confirm-plan
+  uv run --locked --no-sync python -u -m scripts.simplenet_run_all --stage train --config configs/simplenet_avgpool_no_pad.yaml --data-root dataset1 --experiment-id simplenet_avgpool_no_pad --runs-dir /media/nyans/OS/dl-assignment-runs --device cuda
+  uv run --locked --no-sync python -m scripts.simplenet_run_all --stage seal-checkpoints --config configs/simplenet_avgpool_no_pad.yaml --data-root dataset1 --experiment-id simplenet_avgpool_no_pad --runs-dir /media/nyans/OS/dl-assignment-runs
+  uv run --locked --no-sync python -u -m scripts.simplenet_run_all --stage evaluate --config configs/simplenet_avgpool_no_pad.yaml --data-root dataset1 --experiment-id simplenet_avgpool_no_pad --runs-dir /media/nyans/OS/dl-assignment-runs --device cuda
+  uv run --locked --no-sync python -u -m scripts.simplenet_run_all --stage ablation --config configs/simplenet_avgpool_no_pad.yaml --data-root dataset1 --experiment-id simplenet_avgpool_no_pad --runs-dir /media/nyans/OS/dl-assignment-runs --device cuda
+  uv run --locked --no-sync python -m scripts.simplenet_summarize --experiment-id simplenet_avgpool_no_pad --runs-dir /media/nyans/OS/dl-assignment-runs
+
+  # 2) simplenet_local_residual（Concat(C, F-C)，adapter_dim=1536，6,295,552 params，amp=true）
+  #    （同上流程，--config configs/simplenet_local_residual.yaml --experiment-id simplenet_local_residual）
+
+  # 3) simplenet_local_residual_matched（Concat(C, F-C)，adapter_dim=960，3,936,256 params，amp=false）
+  #    注：初版 amp=true 在 train/good 中有 5 类（grid/tile/cable/metal_nut/transistor）于 GradScaler scale=65536 触发步前非有限梯度检查中止；
+  #    清理未评估的残留目录并以 train.amp=false 重新锁定（9dff7a5）后全 15 类 FP32 完整跑通。
+  ```
+- 测试验证（所有 `.py` 修改完成后）：
+  - `uv run --locked --no-sync python check_metrics.py` → **Ran 8 tests in 0.016s, OK**
+  - `uv run --locked --no-sync python -m pytest -q` → **221 passed in 29.32s**
+- 核心 3 组 15 类宏平均汇总（先平均后舍入；与 `simplenet_base` 对比）：
+  - `simplenet_base`（`count_include_pad=true`，3.94M）：Image **0.976336（0.9763）**，Pixel **0.974427（0.9744）**
+  - `simplenet_avgpool_no_pad`（`count_include_pad=false`，3.94M）：Image **0.969369（0.9694）**，Pixel **0.972187（0.9722）**（边界池化去 padding 单独导致 Image `-0.0070`、Pixel `-0.0022`）
+  - `simplenet_local_residual`（`Concat(C, F-C)`，6.30M）：Image **0.971214（0.9712）**，Pixel **0.970010（0.9700）**（相对 `avgpool_no_pad`：Image `+0.0018`，Pixel `-0.0022`）
+  - `simplenet_local_residual_matched`（`Concat(C, F-C)`，`adapter_dim=960`，3.94M）：Image **0.976755（0.9768）**，Pixel **0.969480（0.9695）**（同边界同参数量下相对 `avgpool_no_pad`：Image **`+0.0074`**，且略高于 `simplenet_base`；`screw` Image 由 `0.8891` 升至 **`0.9344`**；Pixel AUROC 略低于纯平均池化，`gaussian_smoothing sigma=4.0` 可稳定回升 3 个消融类的 Pixel AUROC）。
+- 逐类与消融明细见 `docs/EXPERIMENT_PLAN.md` 及各实验目录下 `results.csv` / `summary.json` / `results.md`。
+
+---
+
 ## SimpleNet 384×384 分辨率对照完整实验（2026-12-07，`feat/simplenet`）
 
 - 状态：DONE（`simplenet_res384` 独立实验的计划锁定、15 类正式训练、checkpoint 清单冻结、15 类子进程课程指标评测、`gaussian_smoothing` 推理消融及汇总均已完成，`lock_check_error: null`）。本实验仅作输入分辨率对照，不覆盖已锁定的 `simplenet_base`（320×320）主结果。

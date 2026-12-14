@@ -1,19 +1,54 @@
 # 实验计划与锁定记录
 
-## SimpleNet 局部上下文残差与边界池化对照实验（`feat/simplenet-local-residual` 分支，状态：PLANNED / NOT_RUN）
+## SimpleNet 局部上下文残差与边界池化对照实验（`feat/simplenet-local-residual` 分支，核心 3 组状态：COMPLETED；其余 2 组变体：NOT_RUN）
 
 - **基准分支与配置**：基于 `feat/simplenet`（`d810053`，`simplenet_base`）新建分支 `feat/simplenet-local-residual`，保持骨干（`wide_resnet50_2`、`[layer2, layer3]`）、分辨率（`320×320`）、伪异常噪声（`noise_std=0.015, mix_noise=1`）、优化器/调度/轮数（`AdamW`、`epochs=40`、`batch_size=16`、`seed=42`）与推理评估规则不变，仅改变局部特征聚合方式及对应输入/Adapter 维度。
 - **混杂变量识别与隔离**：
   - 原基线 `simplenet_base`（`feature_mode=avg_pool`）在 `3×3` 平均池化中使用 `count_include_pad=True`，全 1 特征图左上角边界池化值为 $4/9 \approx 0.4444$；
   - 局部残差模式计算 $C = \operatorname{AvgPool}_{3\times 3}(F)$ 与 $R = F - C$ 时采用 `count_include_pad=False`（全 1 特征图左上角 $C=1.0000, R=0.0000$），避免边界零填充在平坦特征边缘产生虚假残差；
   - 为将“局部残差表达”与“边界池化规则”两个因素解耦，保留原基线 `simplenet_base` 不变，并在正式测试前额外登记纯平均池化对照 `simplenet_avgpool_no_pad`（仅将 `count_include_pad` 设为 `false`，参数量与 `simplenet_base` 完全一致）。
-- **已登记实验矩阵（均未运行，正式执行前须逐项经 `plan` → 学生确认 → `lock --confirm-plan`）**：
-  - `simplenet_avgpool_no_pad`（`configs/simplenet_avgpool_no_pad.yaml`）：纯平均池化边界对照，`feature_mode=avg_pool`、`count_include_pad=false`、`adapter_dim=1536`，可训练参数 **3,936,256**（与 `simplenet_base` 逐参数相同）。
-  - `simplenet_local_residual`（`configs/simplenet_local_residual.yaml`）：主拼接变体，`feature_mode=local_residual_concat`（$\operatorname{Concat}(C, F-C)$，`count_include_pad=false`）、`in_dim=3072`、`adapter_dim=1536`，可训练参数 **6,295,552**。
-  - `simplenet_local_residual_matched`（`configs/simplenet_local_residual_matched.yaml`）：参数量严格匹配拼接对照，`feature_mode=local_residual_concat`、`in_dim=3072`、`adapter_dim=960`，Adapter `2,949,120` + Discriminator `987,136` = **3,936,256**（与 `simplenet_base` / `simplenet_avgpool_no_pad` 逐参数相同；因 5 类在 `train/good` 训练阶段于 `GradScaler` 默认 `scale=65536` 下触发 FP16 溢出中止、且为保持既有锁定源码 `source_sha256` 不变，统一以 `amp=false` FP32 重新锁定并从头训练）。
-  - `simplenet_local_residual_abs`（`configs/simplenet_local_residual_abs.yaml`）：残差幅值拼接变体，`feature_mode=local_residual_abs_concat`（$\operatorname{Concat}(C, |F-C|)$，`count_include_pad=false`）、`adapter_dim=1536`（可训练参数 **6,295,552**，亦可覆盖 `adapter_dim=960` 做容量匹配对照）。
-  - `simplenet_local_residual_add`（`configs/simplenet_local_residual_add.yaml`）：保通道残差增强变体，`feature_mode=local_residual_add`（$C + \alpha(F-C), \alpha=2.0$，`count_include_pad=false`）、`in_dim=1536`、`adapter_dim=1536`，可训练参数 **3,936,256**（注：$\alpha=1.0$ 退化为原始特征）。
-- **目前实际状态**：学生已确认先执行核心 3 组对照（`simplenet_avgpool_no_pad`、`simplenet_local_residual`、`simplenet_local_residual_matched`），产物写入 `/media/nyans/OS/dl-assignment-runs`，且因 `/media/nyans/OS` 剩余约 30G、将此 3 组配置的 `eval.save_raw_maps` 设为 `false`（指标仍由子进程课程函数按全像素计算，不长期保留原尺寸 `.npy`）。即将按 `plan` → `lock --confirm-plan` → `train` → `seal-checkpoints` → `evaluate` → `ablation` → `simplenet_summarize` 依次串行执行。
+- **已执行的核心 3 组对照实验（均已完成 `plan` → `lock --confirm-plan` → `train` → `seal-checkpoints` → `evaluate` → `ablation` → `simplenet_summarize`，`lock_check_error: null`；`raw_maps_retained: false`）**：
+  - `simplenet_avgpool_no_pad`（`configs/simplenet_avgpool_no_pad.yaml`，`/media/nyans/OS/dl-assignment-runs/simplenet_avgpool_no_pad`，占 **3.4G**）：`feature_mode=avg_pool`、`count_include_pad=false`、`adapter_dim=1536`、`amp=true`，可训练参数 **3,936,256**；训练 8,840 步（0 跳过），训练耗时 **2187.37 秒**（峰值显存 `1,220,506,112` allocated / `1,551,892,480` reserved），推理 **71.76 秒**（峰值显存 `484,150,272`），课程指标耗时 **524.64 秒**。**15 类宏平均：Image AUROC = 0.969369（0.9694），Pixel AUROC = 0.972187（0.9722）**。
+  - `simplenet_local_residual`（`configs/simplenet_local_residual.yaml`，`/media/nyans/OS/dl-assignment-runs/simplenet_local_residual`，占 **5.3G**）：`feature_mode=local_residual_concat`（$\operatorname{Concat}(C, F-C)$，`count_include_pad=false`）、`in_dim=3072`、`adapter_dim=1536`、`amp=true`，可训练参数 **6,295,552**；训练 8,840 步（0 跳过），训练耗时 **1897.71 秒**（峰值显存 `2,214,482,944` allocated / `2,359,296,000` reserved），推理 **60.97 秒**（峰值显存 `648,645,632`），课程指标耗时 **365.09 秒**。**15 类宏平均：Image AUROC = 0.971214（0.9712），Pixel AUROC = 0.970010（0.9700）**。
+  - `simplenet_local_residual_matched`（`configs/simplenet_local_residual_matched.yaml`，`/media/nyans/OS/dl-assignment-runs/simplenet_local_residual_matched`，占 **3.4G**）：`feature_mode=local_residual_concat`、`in_dim=3072`、`adapter_dim=960`，Adapter `2,949,120` + Discriminator `987,136` = **3,936,256**（与 `simplenet_base` / `simplenet_avgpool_no_pad` 逐参数相同；因 5 类在 `train/good` 训练阶段于 `GradScaler` 默认 `scale=65536` 下触发 FP16 溢出中止、且为保持既有锁定源码 `source_sha256` 不变，统一以 `amp=false` FP32 重新锁定并从头训练）；训练 8,840 步（0 跳过），训练耗时 **2603.17 秒**（峰值显存 `2,187,714,560` allocated / `2,778,726,400` reserved），推理 **59.96 秒**（峰值显存 `610,634,752`），课程指标耗时 **366.63 秒**。**15 类宏平均：Image AUROC = 0.976755（0.9768），Pixel AUROC = 0.969480（0.9695）**。
+- **未执行变体（`NOT_RUN`）**：
+  - `simplenet_local_residual_abs`（`configs/simplenet_local_residual_abs.yaml`）：残差幅值拼接变体，`feature_mode=local_residual_abs_concat`（$\operatorname{Concat}(C, |F-C|)$），`NOT_RUN`。
+  - `simplenet_local_residual_add`（`configs/simplenet_local_residual_add.yaml`）：保通道残差增强变体，`feature_mode=local_residual_add`（$C + \alpha(F-C), \alpha=2.0$），`NOT_RUN`。
+
+### 核心 3 组对照 15 类主结果对比表（真实产物，6 位小数；先平均后舍入）
+
+| 类别 | `avgpool_no_pad` Image | `avgpool_no_pad` Pixel | `local_residual` Image | `local_residual` Pixel | `matched` Image | `matched` Pixel |
+|---|---:|---:|---:|---:|---:|---:|
+| carpet | 0.983547 | 0.977784 | 0.984350 | 0.982278 | 0.988363 | 0.979273 |
+| grid | 0.994152 | 0.982122 | 1.000000 | 0.990149 | 0.993317 | 0.988693 |
+| leather | 1.000000 | 0.988901 | 1.000000 | 0.991918 | 0.999660 | 0.988974 |
+| tile | 0.992063 | 0.930517 | 0.997114 | 0.938117 | 0.993506 | 0.936090 |
+| wood | 0.986842 | 0.936554 | 0.987719 | 0.930927 | 0.987719 | 0.922775 |
+| bottle | 0.999206 | 0.979255 | 1.000000 | 0.977043 | 1.000000 | 0.978567 |
+| cable | 0.953523 | 0.970761 | 0.977136 | 0.965208 | 0.976012 | 0.966656 |
+| capsule | 0.958117 | 0.987858 | 0.971280 | 0.988625 | 0.978859 | 0.988479 |
+| hazelnut | 1.000000 | 0.982057 | 0.999643 | 0.981150 | 0.995714 | 0.979425 |
+| metal_nut | 0.998534 | 0.988843 | 0.998045 | 0.987113 | 1.000000 | 0.985563 |
+| pill | 0.965357 | 0.978803 | 0.969449 | 0.975287 | 0.959629 | 0.976067 |
+| screw | 0.889117 | 0.978929 | 0.905308 | 0.986704 | 0.934413 | 0.983618 |
+| toothbrush | 0.847222 | 0.967483 | 0.813889 | 0.933871 | 0.883333 | 0.955411 |
+| transistor | 0.993333 | 0.950795 | 0.982917 | 0.935413 | 0.984167 | 0.925894 |
+| zipper | 0.979517 | 0.982138 | 0.981355 | 0.986342 | 0.976628 | 0.986707 |
+| **宏平均 (15)** | **0.969369** | **0.972187** | **0.971214** | **0.970010** | **0.976755** | **0.969480** |
+
+### 核心 3 组 `gaussian_smoothing` 消融表（复用各自 checkpoint，仅推理端 `gaussian_sigma: 0.0 -> 4.0`）
+
+| 实验 | 类别 | Image AUROC | ΔImage | Pixel AUROC | ΔPixel |
+|---|---|---:|---:|---:|---:|
+| `simplenet_avgpool_no_pad` | carpet | 0.982343 | -0.001204 | 0.978074 | +0.000290 |
+| `simplenet_avgpool_no_pad` | bottle | 1.000000 | +0.000794 | 0.979324 | +0.000069 |
+| `simplenet_avgpool_no_pad` | screw | 0.884812 | -0.004304 | 0.980892 | +0.001963 |
+| `simplenet_local_residual` | carpet | 0.980738 | -0.003612 | 0.982862 | +0.000584 |
+| `simplenet_local_residual` | bottle | 1.000000 | +0.000000 | 0.977606 | +0.000562 |
+| `simplenet_local_residual` | screw | 0.897110 | -0.008198 | 0.989527 | +0.002823 |
+| `simplenet_local_residual_matched` | carpet | 0.986356 | -0.002006 | 0.979987 | +0.000714 |
+| `simplenet_local_residual_matched` | bottle | 1.000000 | +0.000000 | 0.979053 | +0.000486 |
+| `simplenet_local_residual_matched` | screw | 0.925190 | -0.009223 | 0.987553 | +0.003935 |
 
 ---
 
