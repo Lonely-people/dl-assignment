@@ -50,7 +50,7 @@ eval:
   align_corners: false
   gaussian_sigma: 0.0
   image_score: max_after_restore
-  save_raw_maps: true
+  save_raw_maps: false  # 存储决策（学生确认）：/media/nyans/OS 余 30G，3 组对照不长期保留原尺寸 .npy；指标仍按全像素计算
 
 ablation:
   - name: gaussian_smoothing

@@ -13,7 +13,7 @@
   - `simplenet_local_residual_matched`（`configs/simplenet_local_residual_matched.yaml`）：参数量严格匹配拼接对照，`feature_mode=local_residual_concat`、`in_dim=3072`、`adapter_dim=960`，Adapter `2,949,120` + Discriminator `987,136` = **3,936,256**（与 `simplenet_base` / `simplenet_avgpool_no_pad` 逐参数相同）。
   - `simplenet_local_residual_abs`（`configs/simplenet_local_residual_abs.yaml`）：残差幅值拼接变体，`feature_mode=local_residual_abs_concat`（$\operatorname{Concat}(C, |F-C|)$，`count_include_pad=false`）、`adapter_dim=1536`（可训练参数 **6,295,552**，亦可覆盖 `adapter_dim=960` 做容量匹配对照）。
   - `simplenet_local_residual_add`（`configs/simplenet_local_residual_add.yaml`）：保通道残差增强变体，`feature_mode=local_residual_add`（$C + \alpha(F-C), \alpha=2.0$，`count_include_pad=false`）、`in_dim=1536`、`adapter_dim=1536`，可训练参数 **3,936,256**（注：$\alpha=1.0$ 退化为原始特征）。
-- **目前实际状态**：仅完成代码修改、配置锁定校验、边界池化差异人工张量复现与 CPU 单元测试；**尚未运行任何正式训练或真实测试集推理**，没有可报告的测试集指标。
+- **目前实际状态**：学生已确认先执行核心 3 组对照（`simplenet_avgpool_no_pad`、`simplenet_local_residual`、`simplenet_local_residual_matched`），产物写入 `/media/nyans/OS/dl-assignment-runs`，且因 `/media/nyans/OS` 剩余约 30G、将此 3 组配置的 `eval.save_raw_maps` 设为 `false`（指标仍由子进程课程函数按全像素计算，不长期保留原尺寸 `.npy`）。即将按 `plan` → `lock --confirm-plan` → `train` → `seal-checkpoints` → `evaluate` → `ablation` → `simplenet_summarize` 依次串行执行。
 
 ---
 
