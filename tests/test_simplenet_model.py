@@ -13,6 +13,7 @@ from simplenet.model import (
     ResNetTrunk,
     SimpleNet,
     build_simplenet,
+    compute_adaptive_noise_std,
     count_trainable_parameters,
 )
 
@@ -158,3 +159,78 @@ def test_predict_patch_scores_is_deterministic() -> None:
     assert s1.shape == (2, 1, 8, 8)
     assert s1.dtype == torch.float32
     assert torch.equal(s1, s2)
+
+
+def test_compute_adaptive_noise_std_matches_formula_and_conserves_energy() -> None:
+    # 构造均值 0、通道总体标准差严格为 [0.01, 0.05, 0.20] 的特征矩阵
+    stds = torch.tensor([0.01, 0.05, 0.20], dtype=torch.float32)
+    feats = torch.stack([-stds, stds], dim=0).requires_grad_(True)
+    sigma = compute_adaptive_noise_std(
+        feats, noise_std=0.015, alpha=0.5, clip_min=0.5, clip_max=2.0, eps=1e-12
+    )
+    assert sigma.shape == (1, 3)
+    assert sigma.dtype == torch.float32
+    assert not sigma.requires_grad
+
+    # 手算验证：r=[0.01, 0.05, 0.20] / (0.26/3) -> clip=[0.5, 15/26, 2.0] -> w=0.5+0.5*clip
+    s_bar = (0.01 + 0.05 + 0.20) / 3.0
+    r = stds / (s_bar + 1e-12)
+    w = 0.5 + 0.5 * r.clamp(0.5, 2.0)
+    expected = 0.015 * w / torch.sqrt(w.square().mean())
+    assert torch.allclose(sigma.squeeze(0), expected, atol=1e-7)
+    # 总体噪声能量与基线一致：mean(sigma^2) == 0.015^2
+    assert sigma.square().mean().item() == pytest.approx(0.015**2, rel=1e-6)
+
+    # alpha=0 退化为均匀噪声；常数特征与 N=1 安全退化且无 NaN
+    sigma_uniform = compute_adaptive_noise_std(feats, noise_std=0.015, alpha=0.0)
+    assert torch.allclose(sigma_uniform, torch.full((1, 3), 0.015))
+
+    const_feats = torch.ones((4, 3), dtype=torch.float16)
+    sigma_const = compute_adaptive_noise_std(const_feats, noise_std=0.015, alpha=0.5)
+    assert sigma_const.dtype == torch.float32
+    assert torch.allclose(sigma_const, torch.full((1, 3), 0.015))
+
+    single_feat = torch.randn(1, 4)
+    sigma_single = compute_adaptive_noise_std(single_feat, noise_std=0.015, alpha=0.5)
+    assert torch.allclose(sigma_single, torch.full((1, 4), 0.015))
+
+    # 非有限裁剪边界或参数必须被拒绝
+    for bad_min, bad_max in ((float("nan"), 2.0), (0.5, float("nan")), (0.5, float("inf"))):
+        with pytest.raises(ValueError, match="clip_range"):
+            compute_adaptive_noise_std(feats, noise_std=0.015, clip_min=bad_min, clip_max=bad_max)
+        with pytest.raises(ValueError, match="clip_range"):
+            build_simplenet(
+                backbone_name="resnet18",
+                noise_mode="adaptive",
+                noise_clip_range=(bad_min, bad_max),
+                backbone=BackboneExtractor.random_for_test("resnet18"),
+            )
+
+
+def test_adaptive_noise_forward_train_and_backward_updates_adapter_and_disc() -> None:
+    backbone = BackboneExtractor.random_for_test("resnet18")
+    model = build_simplenet(
+        backbone_name="resnet18",
+        layers=("layer2", "layer3"),
+        discriminator_hidden_dim=64,
+        noise_mode="adaptive",
+        noise_alpha=0.5,
+        noise_clip_range=(0.5, 2.0),
+        backbone=backbone,
+    )
+    adapter_before = {k: v.detach().clone() for k, v in model.adapter.named_parameters()}
+    disc_before = {k: v.detach().clone() for k, v in model.discriminator.named_parameters()}
+    optimizer = torch.optim.AdamW(
+        [*model.adapter.parameters(), *model.discriminator.parameters()], lr=1e-2
+    )
+    x = torch.randn(2, 3, 64, 64, generator=torch.Generator().manual_seed(7))
+    model.train()
+    true_logits, fake_logits = model.forward_train(x)
+    loss, _ = simplenet_loss(true_logits, fake_logits)
+    optimizer.zero_grad(set_to_none=True)
+    loss.backward()
+    for param in [*model.adapter.parameters(), *model.discriminator.parameters()]:
+        assert param.grad is not None and torch.isfinite(param.grad).all()
+    optimizer.step()
+    assert any(not torch.equal(p, adapter_before[k]) for k, p in model.adapter.named_parameters())
+    assert any(not torch.equal(p, disc_before[k]) for k, p in model.discriminator.named_parameters())

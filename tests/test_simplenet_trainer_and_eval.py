@@ -69,8 +69,12 @@ def _random_backbone(monkeypatch: pytest.MonkeyPatch):
             adapter_dim=model_cfg["adapter_dim"],
             adapter_bias=model_cfg["adapter_bias"],
             discriminator_hidden_dim=model_cfg["discriminator_hidden_dim"],
+            discriminator_norm=model_cfg.get("discriminator_norm", "batchnorm"),
             noise_std=model_cfg["noise_std"],
             mix_noise=model_cfg["mix_noise"],
+            noise_mode=config.noise_mode,
+            noise_alpha=config.noise_alpha,
+            noise_clip_range=config.noise_clip_range,
             backbone=BackboneExtractor.random_for_test(model_cfg["backbone"]),
         )
 
@@ -161,3 +165,45 @@ def test_evaluate_category_end_to_end_and_rejects_random_backbone(tmp_path: Path
     assert len(saved_npy) == 2
     assert np.load(saved_npy[0]).shape == (24, 40) or np.load(saved_npy[1]).shape == (24, 40)
     assert np.load(saved_npy[0]).dtype == np.float32
+
+
+def test_adaptive_noise_training_and_eval_records_metadata(tmp_path: Path) -> None:
+    root = _build_data_root(tmp_path, n_train=4)
+    raw = yaml.safe_load((Path(__file__).parents[1] / "configs" / "simplenet_adaptive_noise.yaml").read_text())
+    raw["data"]["image_size"] = [32, 32]
+    raw["model"].update(
+        {"backbone": "resnet18", "adapter_dim": None, "discriminator_hidden_dim": 64}
+    )
+    raw["train"].update({"epochs": 1, "batch_size": 2, "num_workers": 0, "amp": False})
+    raw["eval"]["batch_size"] = 2
+    raw["experiment"]["name"] = "simplenet_adaptive_test"
+    cfg_path = tmp_path / "adaptive.yaml"
+    cfg_path.write_text(yaml.safe_dump(raw))
+    config = load_config(str(cfg_path))
+
+    run_dir = tmp_path / "runs" / "simplenet_adaptive_test" / CATEGORY
+    result = train_category(config, root, CATEGORY, run_dir, device="cpu")
+    assert result.epochs_completed == 1
+    summary = json.loads((run_dir / "train_summary.json").read_text())
+    assert summary["noise_mode"] == "adaptive"
+    assert summary["noise_alpha"] == pytest.approx(0.5)
+    assert summary["noise_clip_range"] == [0.5, 2.0]
+
+    ckpt_path = run_dir / "checkpoints" / "last.pt"
+    ckpt = torch.load(ckpt_path, weights_only=False)
+    ckpt["backbone"]["source"] = "torchvision/resnet18/ResNet18_Weights.IMAGENET1K_V1"
+    torch.save(ckpt, ckpt_path)
+
+    metrics = evaluate_category(
+        config,
+        root,
+        CATEGORY,
+        ckpt_path,
+        run_dir,
+        device="cpu",
+        backbone=BackboneExtractor.random_for_test("resnet18"),
+    )
+    assert metrics["status"] == "COMPLETED"
+    assert metrics["noise_mode"] == "adaptive"
+    assert metrics["noise_alpha"] == pytest.approx(0.5)
+    assert metrics["noise_clip_range"] == [0.5, 2.0]

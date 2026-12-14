@@ -10,6 +10,7 @@ from .model import (
     PatchAggregator,
     SimpleNet,
     build_simplenet,
+    compute_adaptive_noise_std,
     count_trainable_parameters,
 )
 
@@ -24,6 +25,7 @@ __all__ = [
     "RANDOM_BACKBONE_SOURCE",
     "SimpleNet",
     "build_simplenet",
+    "compute_adaptive_noise_std",
     "count_trainable_parameters",
     "dump_resolved",
     "load_config",

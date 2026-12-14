@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Mapping
@@ -41,9 +42,18 @@ _MODEL_KEYS = {
     "discriminator_norm",
     "noise_std",
     "mix_noise",
+    "noise_mode",
+    "noise_alpha",
+    "noise_clip_range",
 }
-_OPTIONAL_MODEL_KEYS = {"discriminator_norm"}
+_OPTIONAL_MODEL_KEYS = {
+    "discriminator_norm",
+    "noise_mode",
+    "noise_alpha",
+    "noise_clip_range",
+}
 _NORM_TYPES = ("batchnorm", "layernorm")
+_NOISE_MODES = ("uniform", "adaptive")
 _TRAIN_KEYS = {
     "epochs",
     "batch_size",
@@ -90,7 +100,11 @@ def _is_int(value: Any) -> bool:
 
 
 def _is_number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
 
 
 def _require_section(
@@ -218,6 +232,36 @@ def _validate_model(section: dict[str, Any]) -> dict[str, Any]:
     mix_noise = section["mix_noise"]
     if not _is_int(mix_noise) or mix_noise <= 0:
         raise ConfigError(f"model.mix_noise 必须是正整数，收到 {mix_noise!r}")
+    noise_mode = _require_choice(
+        section.get("noise_mode", "uniform"),
+        _NOISE_MODES,
+        "model.noise_mode",
+    )
+    if noise_mode == "uniform":
+        if "noise_alpha" in section:
+            raise ConfigError("model.noise_alpha 仅在 model.noise_mode == 'adaptive' 时有效")
+        if "noise_clip_range" in section:
+            raise ConfigError("model.noise_clip_range 仅在 model.noise_mode == 'adaptive' 时有效")
+        noise_alpha: float | None = None
+        noise_clip_range: list[float] | None = None
+    else:
+        raw_alpha = section.get("noise_alpha", 0.5)
+        if not _is_number(raw_alpha) or not 0.0 <= float(raw_alpha) <= 1.0:
+            raise ConfigError(f"model.noise_alpha 必须是 [0, 1] 内的数字，收到 {raw_alpha!r}")
+        noise_alpha = float(raw_alpha)
+        raw_clip = section.get("noise_clip_range", [0.5, 2.0])
+        if (
+            not isinstance(raw_clip, list)
+            or len(raw_clip) != 2
+            or not all(_is_number(v) for v in raw_clip)
+        ):
+            raise ConfigError(f"model.noise_clip_range 必须是 [min, max] 两个数字，收到 {raw_clip!r}")
+        cmin, cmax = float(raw_clip[0]), float(raw_clip[1])
+        if not (math.isfinite(cmin) and math.isfinite(cmax) and 0 < cmin <= cmax):
+            raise ConfigError(
+                f"model.noise_clip_range 必须满足有限且 0 < min <= max，收到 {raw_clip!r}"
+            )
+        noise_clip_range = [cmin, cmax]
     validated: dict[str, Any] = {
         "backbone": backbone,
         "backbone_weights": section["backbone_weights"],
@@ -232,6 +276,11 @@ def _validate_model(section: dict[str, Any]) -> dict[str, Any]:
     # 仅非默认归一化写入模型哈希，确保原有 batchnorm 配置的 training_config_sha256 不变。
     if norm_type != "batchnorm":
         validated["discriminator_norm"] = norm_type
+    # 仅非默认自适应噪声写入模型哈希，确保原有 uniform 基线配置的 training_config_sha256 不变。
+    if noise_mode != "uniform":
+        validated["noise_mode"] = noise_mode
+        validated["noise_alpha"] = noise_alpha
+        validated["noise_clip_range"] = noise_clip_range
     return validated
 
 
@@ -418,6 +467,19 @@ class Config:
     @property
     def discriminator_norm(self) -> str:
         return str(self.model.get("discriminator_norm", "batchnorm"))
+
+    @property
+    def noise_mode(self) -> str:
+        return str(self.model.get("noise_mode", "uniform"))
+
+    @property
+    def noise_alpha(self) -> float:
+        return float(self.model.get("noise_alpha", 0.5))
+
+    @property
+    def noise_clip_range(self) -> tuple[float, float]:
+        raw = self.model.get("noise_clip_range", [0.5, 2.0])
+        return float(raw[0]), float(raw[1])
 
     def ablation(self, name: str) -> dict[str, Any]:
         for entry in self.ablations:

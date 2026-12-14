@@ -13,6 +13,7 @@ CONFIG_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet.yaml"
 CONFIG_384_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_384.yaml"
 CONFIG_LN_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_layernorm.yaml"
 CONFIG_LN_384_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_layernorm_384.yaml"
+CONFIG_ADAPTIVE_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_adaptive_noise.yaml"
 
 
 def _raw() -> dict:
@@ -139,3 +140,63 @@ def test_layernorm_configs_are_valid_and_distinct() -> None:
     assert ln_384_cfg.image_size == (384, 384)
     assert ln_384_cfg.training_config_sha256 == res384_cfg.training_config_sha256
     assert ln_cfg.training_config_sha256 != ln_384_cfg.training_config_sha256
+
+
+def test_adaptive_noise_config_is_valid_and_validation_enforced() -> None:
+    base_cfg = load_config(str(CONFIG_PATH))
+    adaptive_cfg = load_config(str(CONFIG_ADAPTIVE_PATH))
+    assert base_cfg.noise_mode == "uniform"
+    assert adaptive_cfg.name == "simplenet_adaptive_noise"
+    assert adaptive_cfg.image_size == (320, 320)
+    assert adaptive_cfg.noise_mode == "adaptive"
+    assert adaptive_cfg.noise_alpha == pytest.approx(0.5)
+    assert adaptive_cfg.noise_clip_range == (0.5, 2.0)
+    assert adaptive_cfg.training_config_sha256 != base_cfg.training_config_sha256
+
+    # 显式设为 uniform 与省略字段哈希一致
+    raw = _raw()
+    raw["model"]["noise_mode"] = "uniform"
+    assert validate_config(raw).training_config_sha256 == base_cfg.training_config_sha256
+
+    # uniform 下不允许静默忽略自适应参数
+    raw = _raw()
+    raw["model"]["noise_alpha"] = 0.5
+    with pytest.raises(ConfigError, match="noise_alpha"):
+        validate_config(raw)
+
+    raw = _raw()
+    raw["model"]["noise_clip_range"] = [0.5, 2.0]
+    with pytest.raises(ConfigError, match="noise_clip_range"):
+        validate_config(raw)
+
+    # 非法范围校验
+    raw = _raw()
+    raw["model"]["noise_mode"] = "adaptive"
+    raw["model"]["noise_alpha"] = 1.5
+    with pytest.raises(ConfigError, match="noise_alpha"):
+        validate_config(raw)
+
+    raw = _raw()
+    raw["model"]["noise_mode"] = "adaptive"
+    raw["model"]["noise_clip_range"] = [2.0, 0.5]
+    with pytest.raises(ConfigError, match="noise_clip_range"):
+        validate_config(raw)
+
+    for bad_clip in ([float("nan"), 2.0], [0.5, float("nan")], [0.5, float("inf")]):
+        raw = _raw()
+        raw["model"]["noise_mode"] = "adaptive"
+        raw["model"]["noise_clip_range"] = bad_clip
+        with pytest.raises(ConfigError, match="noise_clip_range"):
+            validate_config(raw)
+
+    # YAML .nan / .inf 也必须被拒绝
+    bad_yaml = CONFIG_ADAPTIVE_PATH.read_text(encoding="utf-8").replace(
+        "noise_clip_range: [0.5, 2.0]", "noise_clip_range: [.nan, 2.0]"
+    )
+    with pytest.raises(ConfigError, match="noise_clip_range"):
+        validate_config(yaml.safe_load(bad_yaml))
+
+    # override 修改 alpha 必须改变训练配置哈希
+    overridden = load_config(str(CONFIG_ADAPTIVE_PATH), ["model.noise_alpha=0.8"])
+    assert overridden.noise_alpha == pytest.approx(0.8)
+    assert overridden.training_config_sha256 != adaptive_cfg.training_config_sha256

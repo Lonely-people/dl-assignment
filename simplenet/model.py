@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Callable, Iterable, Mapping
 
@@ -225,6 +226,71 @@ class Discriminator(nn.Module):
         return self.fc2(x)
 
 
+def _validate_noise_params(
+    *,
+    noise_std: float,
+    alpha: float,
+    clip_min: float,
+    clip_max: float,
+    eps: float = 1e-8,
+) -> tuple[float, float, float, float, float]:
+    noise_std_f = float(noise_std)
+    alpha_f = float(alpha)
+    cmin_f = float(clip_min)
+    cmax_f = float(clip_max)
+    eps_f = float(eps)
+    if not math.isfinite(noise_std_f) or noise_std_f <= 0:
+        raise ValueError(f"noise_std 必须为有限正数，收到 {noise_std!r}")
+    if not math.isfinite(alpha_f) or not 0.0 <= alpha_f <= 1.0:
+        raise ValueError(f"alpha 必须在 [0, 1] 内，收到 {alpha!r}")
+    if not (math.isfinite(cmin_f) and math.isfinite(cmax_f) and 0.0 < cmin_f <= cmax_f):
+        raise ValueError(
+            f"clip_range 必须满足有限且 0 < min <= max，收到 ({clip_min!r}, {clip_max!r})"
+        )
+    if not math.isfinite(eps_f) or eps_f <= 0:
+        raise ValueError(f"eps 必须为有限正数，收到 {eps!r}")
+    return noise_std_f, alpha_f, cmin_f, cmax_f, eps_f
+
+
+def compute_adaptive_noise_std(
+    features: torch.Tensor,
+    *,
+    noise_std: float,
+    alpha: float = 0.5,
+    clip_min: float = 0.5,
+    clip_max: float = 2.0,
+    eps: float = 1e-8,
+) -> torch.Tensor:
+    """根据正常特征逐通道标准差计算能量守恒的自适应噪声标准差 ``[1, C]``。
+
+    公式：
+    1. ``s_c = sqrt(mean_i((F_{i,c} - mu_c)^2))``（总体标准差，``correction=0``）；
+    2. ``r_c = s_c / (mean(s) + eps)``；
+    3. ``w_c = (1 - alpha) + alpha * clip(r_c, clip_min, clip_max)``；
+    4. ``sigma_c = noise_std * w_c / sqrt(mean(w^2))``。
+    """
+    if features.ndim != 2 or features.shape[0] == 0 or features.shape[1] == 0:
+        raise ValueError(f"features 形状必须为 [N, C] (N>0, C>0)，收到 {tuple(features.shape)}")
+    noise_std_f, alpha_f, clip_min_f, clip_max_f, eps_f = _validate_noise_params(
+        noise_std=noise_std,
+        alpha=alpha,
+        clip_min=clip_min,
+        clip_max=clip_max,
+        eps=eps,
+    )
+
+    # 统计量估计脱离梯度图并在 FP32 下计算，避免 AMP 半精度下溢及通过噪声尺度反传。
+    feats = features.detach().float()
+    channel_std = feats.std(dim=0, correction=0)
+    mean_std = channel_std.mean()
+    rel_scale = channel_std / (mean_std + eps_f)
+    clipped = rel_scale.clamp(min=clip_min_f, max=clip_max_f)
+    weights = (1.0 - alpha_f) + alpha_f * clipped
+    rms_weight = torch.sqrt(weights.square().mean())
+    sigma = noise_std_f * (weights / rms_weight)
+    return sigma.unsqueeze(0)
+
+
 class SimpleNet(nn.Module):
     """SimpleNet 完整模型：冻结预训练骨干 + 可训练 Adapter 与 Discriminator。"""
 
@@ -240,13 +306,24 @@ class SimpleNet(nn.Module):
         discriminator_norm: str = "batchnorm",
         noise_std: float = 0.015,
         mix_noise: int = 1,
+        noise_mode: str = "uniform",
+        noise_alpha: float = 0.5,
+        noise_clip_range: tuple[float, float] = (0.5, 2.0),
     ) -> None:
         super().__init__()
         spec, layer_tuple = _check_backbone_and_layers(backbone.backbone_name, layers)
-        if noise_std <= 0:
-            raise ValueError(f"noise_std 必须为正数，收到 {noise_std!r}")
         if mix_noise <= 0:
             raise ValueError(f"mix_noise 必须是正整数，收到 {mix_noise!r}")
+        if noise_mode not in ("uniform", "adaptive"):
+            raise ValueError(f"不支持的 noise_mode {noise_mode!r}；可选 ['uniform', 'adaptive']")
+        if len(noise_clip_range) != 2:
+            raise ValueError(f"noise_clip_range 必须是长度为 2 的区间，收到 {noise_clip_range!r}")
+        noise_std_f, alpha_f, clip_min, clip_max, _ = _validate_noise_params(
+            noise_std=noise_std,
+            alpha=noise_alpha,
+            clip_min=noise_clip_range[0],
+            clip_max=noise_clip_range[1],
+        )
 
         in_dim = sum(spec.channels[name] for name in layer_tuple)
         out_dim = in_dim if adapter_dim is None else int(adapter_dim)
@@ -261,8 +338,11 @@ class SimpleNet(nn.Module):
         self.in_dim = in_dim
         self.adapter_dim = out_dim
         self.discriminator_norm = self.discriminator.norm_type
-        self.noise_std = float(noise_std)
+        self.noise_std = noise_std_f
         self.mix_noise = int(mix_noise)
+        self.noise_mode = noise_mode
+        self.noise_alpha = alpha_f
+        self.noise_clip_range = (clip_min, clip_max)
 
         # 构造后再次确保骨干处于 eval 且不参与梯度。
         self.backbone.requires_grad_(False)
@@ -281,6 +361,25 @@ class SimpleNet(nn.Module):
             return self.aggregator(raw)
 
     def _sample_noise(self, features: torch.Tensor) -> torch.Tensor:
+        if self.noise_mode == "adaptive":
+            sigma = compute_adaptive_noise_std(
+                features,
+                noise_std=self.noise_std,
+                alpha=self.noise_alpha,
+                clip_min=self.noise_clip_range[0],
+                clip_max=self.noise_clip_range[1],
+            ).to(dtype=features.dtype)
+            if self.mix_noise == 1:
+                return torch.randn_like(features) * sigma
+            multipliers = torch.tensor(
+                [1.1**k for k in range(self.mix_noise)],
+                device=features.device,
+                dtype=features.dtype,
+            )
+            indices = torch.randint(0, self.mix_noise, (features.shape[0],), device=features.device)
+            chosen = multipliers[indices].unsqueeze(1)
+            return torch.randn_like(features) * (chosen * sigma)
+
         if self.mix_noise == 1:
             return torch.randn_like(features) * self.noise_std
         # 多尺度噪声混合：为每个 patch 随机选择不同标准差倍数的各向同性高斯噪声
@@ -336,6 +435,9 @@ def build_simplenet(
     discriminator_norm: str = "batchnorm",
     noise_std: float = 0.015,
     mix_noise: int = 1,
+    noise_mode: str = "uniform",
+    noise_alpha: float = 0.5,
+    noise_clip_range: tuple[float, float] = (0.5, 2.0),
     backbone: BackboneExtractor | None = None,
 ) -> SimpleNet:
     extractor = backbone if backbone is not None else BackboneExtractor.pretrained(backbone_name)
@@ -349,6 +451,9 @@ def build_simplenet(
         discriminator_norm=discriminator_norm,
         noise_std=noise_std,
         mix_noise=mix_noise,
+        noise_mode=noise_mode,
+        noise_alpha=noise_alpha,
+        noise_clip_range=noise_clip_range,
     )
 
 

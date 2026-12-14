@@ -70,6 +70,9 @@ def build_model_from_config(config: Config) -> SimpleNet:
         discriminator_norm=model_cfg.get("discriminator_norm", "batchnorm"),
         noise_std=model_cfg["noise_std"],
         mix_noise=model_cfg["mix_noise"],
+        noise_mode=config.noise_mode,
+        noise_alpha=config.noise_alpha,
+        noise_clip_range=config.noise_clip_range,
     )
 
 
@@ -402,6 +405,15 @@ def train_category(
         "backbone": model.backbone.backbone_name,
         "backbone_source": model.backbone.source,
         "noise_std": config.model["noise_std"],
+        "noise_mode": config.noise_mode,
+        **(
+            {
+                "noise_alpha": config.noise_alpha,
+                "noise_clip_range": list(config.noise_clip_range),
+            }
+            if config.noise_mode == "adaptive"
+            else {}
+        ),
         "training_config_sha256": config.training_config_sha256,
         "smoke_only": smoke,
         "elapsed_seconds": timer.totals.get("epoch", 0.0),
