@@ -38,7 +38,7 @@ train:
   min_lr: 0.000001
   th_plus: 0.5
   th_minus: -0.5
-  amp: true
+  amp: false  # 5 类在 GradScaler 默认 scale=65536 下触发 FP16 梯度溢出，改用 FP32（不改动已锁定 .py 源码）
   num_workers: 2
   checkpoint_rule: last_epoch
   save_every: 10
