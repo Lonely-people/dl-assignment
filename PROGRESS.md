@@ -931,3 +931,8 @@
 - 执行：PATH 前置 /usr/bin 后运行 uv run --locked --no-sync python /tmp/sn_update.py（另加 --compact 生成精简版，临时脚本调用原 build_docx.py），pdfinfo、pdftotext、pdftoppm 检查输出。默认 soffice 与本机 glibc 不兼容，改用系统 LibreOffice。
 - 核验：7 组 MVTec AD × 15 类、2 组 VisA × 12 类的 metrics.json 与 train_summary.json 完成状态及训练配置哈希一致，逐组重算宏平均与 summary.json 一致。40 轮 0.9763 / 0.9744，60 轮 0.9807 / 0.9763。精简版 10 页，完整版 16 页。
 - 未修改配置或依赖，未重跑模型、课程评分或单元测试。原始案例图和含案例图的排版文件留在本地，Git 仅记录正文和说明。历史隔离问题及单种子限制见正文。
+
+## P8 — 按指定完整版 Word 更新报告
+
+- DONE。使用 uv run --no-sync python /tmp/sn_template.py 直接修改指定文档的副本，保留原封面、公式和媒体，补充表 7、4.7 和 4.8 节；更新摘要、结论、目录与图注分页。Codex 辅助排版，未新增依赖或运行模型。
+- 用 /usr/bin/soffice --headless --convert-to pdf、pdftotext -layout 和 pdftoppm 检查，16 页，4.7、4.8 分别位于正文第 10、11 页。docs/report/更新版/工业异常检测课程报告_完整版_更新.docx 和同名 PDF 含原封面个人信息，仅保留在本地。
