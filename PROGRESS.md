@@ -936,3 +936,7 @@
 
 - DONE。使用 uv run --no-sync python /tmp/sn_template.py 直接修改指定文档的副本，保留原封面、公式和媒体，补充表 7、4.7 和 4.8 节；更新摘要、结论、目录与图注分页。Codex 辅助排版，未新增依赖或运行模型。
 - 用 /usr/bin/soffice --headless --convert-to pdf、pdftotext -layout 和 pdftoppm 检查，16 页，4.7、4.8 分别位于正文第 10、11 页。docs/report/更新版/工业异常检测课程报告_完整版_更新.docx 和同名 PDF 含原封面个人信息，仅保留在本地。
+
+## P8 — 修订完整版第 5.1、5.2 节
+
+- DONE。Codex 根据既有实验和案例改写局限性、未来工作。uv run --locked --no-sync python /tmp/sn5rev/update.py 更新指定模板副本，用系统 LibreOffice 转 PDF，pdfinfo、pdftoppm 和 pdftotext 核对第 15 页及页数，仍为 16 页。仅更新本地完整版 Word 与 PDF 正文五段；未执行新实验或修改依赖。
