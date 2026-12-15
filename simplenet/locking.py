@@ -59,6 +59,21 @@ def source_sha256(repo_root: Path) -> str:
     return digest.hexdigest()
 
 
+def _ablation_lock_view(config: Config) -> dict[str, Any]:
+    entries: dict[str, Any] = {}
+    for entry in config.ablations:
+        item: dict[str, Any] = {
+            "categories": entry["categories"],
+            "gaussian_sigma": entry["gaussian_sigma"],
+            "reuse_baseline_checkpoint": entry["reuse_baseline_checkpoint"],
+            "ablation_config_sha256": config.ablation_config_sha256(entry["name"]),
+        }
+        if "memory" in entry:
+            item["memory"] = entry["memory"]
+        entries[entry["name"]] = item
+    return entries
+
+
 def build_lock_payload(config: Config, repo_root: Path, *, include_ablations: bool = True) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "lock_version": LOCK_VERSION,
@@ -71,20 +86,14 @@ def build_lock_payload(config: Config, repo_root: Path, *, include_ablations: bo
         "metrics_path": str((repo_root / "metrics.py").resolve()),
         "source_sha256": source_sha256(repo_root),
         "git": git_revision(repo_root),
-        "categories": list(CATEGORIES),
+        "categories": list(config.categories),
         "checkpoint_rule": config.train["checkpoint_rule"],
         "epochs": config.train["epochs"],
         "eval_rule": config.eval,
     }
-    payload["ablations"] = {
-        entry["name"]: {
-            "categories": entry["categories"],
-            "gaussian_sigma": entry["gaussian_sigma"],
-            "reuse_baseline_checkpoint": entry["reuse_baseline_checkpoint"],
-            "ablation_config_sha256": config.ablation_config_sha256(entry["name"]),
-        }
-        for entry in (config.ablations if include_ablations else ())
-    }
+    if config.baseline is not None:
+        payload["baseline"] = config.baseline
+    payload["ablations"] = _ablation_lock_view(config) if include_ablations else {}
     return payload
 
 
@@ -126,16 +135,10 @@ def verify_lock(
         raise LockError("项目源码已变化，与锁定记录不符；正式实验前请重新锁定")
     if lock.get("eval_rule") != config.eval:
         raise LockError("当前 eval 推理规则与锁定文件不符；锁定后不得修改插值/平滑/评分方式")
+    if lock.get("baseline") != config.baseline:
+        raise LockError("当前 baseline 复用来源与锁定文件不符")
     locked_ablations = lock.get("ablations", {})
-    current_ablations = {
-        entry["name"]: {
-            "categories": entry["categories"],
-            "gaussian_sigma": entry["gaussian_sigma"],
-            "reuse_baseline_checkpoint": entry["reuse_baseline_checkpoint"],
-            "ablation_config_sha256": config.ablation_config_sha256(entry["name"]),
-        }
-        for entry in config.ablations
-    }
+    current_ablations = _ablation_lock_view(config)
     if locked_ablations != current_ablations:
         raise LockError("当前 ablation 定义与锁定文件不符；锁定后不得增删或修改消融")
     return lock
@@ -201,8 +204,13 @@ def verify_checkpoint_identity(
         raise LockError(f"checkpoint 方法 {checkpoint.get('method')!r} != 'SimpleNet'")
     if checkpoint.get("category") != category:
         raise LockError(f"checkpoint 类别 {checkpoint.get('category')!r} != {category!r}")
-    if checkpoint.get("experiment_id") != config.name:
-        raise LockError(f"checkpoint 实验 {checkpoint.get('experiment_id')!r} != {config.name!r}")
+    expected_experiment = (
+        config.baseline["experiment_id"] if config.baseline is not None else config.name
+    )
+    if checkpoint.get("experiment_id") != expected_experiment:
+        raise LockError(
+            f"checkpoint 实验 {checkpoint.get('experiment_id')!r} != {expected_experiment!r}"
+        )
     if checkpoint.get("training_config_sha256") != config.training_config_sha256:
         raise LockError("checkpoint 训练配置哈希与当前锁定配置不符")
     if checkpoint.get("backbone", {}).get("source") == RANDOM_BACKBONE_SOURCE:

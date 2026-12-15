@@ -13,6 +13,8 @@ CONFIG_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet.yaml"
 CONFIG_384_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_384.yaml"
 CONFIG_LN_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_layernorm.yaml"
 CONFIG_LN_384_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_layernorm_384.yaml"
+CONFIG_MEM_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_memory.yaml"
+CONFIG_MEM_REUSE_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_memory_reuse.yaml"
 
 
 def _raw() -> dict:
@@ -139,3 +141,39 @@ def test_layernorm_configs_are_valid_and_distinct() -> None:
     assert ln_384_cfg.image_size == (384, 384)
     assert ln_384_cfg.training_config_sha256 == res384_cfg.training_config_sha256
     assert ln_cfg.training_config_sha256 != ln_384_cfg.training_config_sha256
+
+
+def test_memory_configs_preserve_baseline_training_hash_and_validate_ablations() -> None:
+    base_cfg = load_config(str(CONFIG_PATH))
+    mem_cfg = load_config(str(CONFIG_MEM_PATH))
+    reuse_cfg = load_config(str(CONFIG_MEM_REUSE_PATH))
+
+    assert mem_cfg.name == "simplenet_memory"
+    assert mem_cfg.training_config_sha256 == base_cfg.training_config_sha256
+    assert reuse_cfg.training_config_sha256 == base_cfg.training_config_sha256
+    assert mem_cfg.baseline is None
+    assert reuse_cfg.baseline is not None
+    assert reuse_cfg.baseline["experiment_id"] == "simplenet_base"
+    assert len(mem_cfg.ablations) == 6
+    assert mem_cfg.ablation("coupled_fusion")["memory"] == {"decouple_image_score": False}
+
+    # 非法 memory 参数、未知字段、以及未启用 eval.memory 时的消融 memory 覆盖必须报错
+    bad_alpha = yaml.safe_load(CONFIG_MEM_PATH.read_text())
+    bad_alpha["eval"]["memory"]["fusion_alpha"] = 1.5
+    with pytest.raises(ConfigError, match="fusion_alpha"):
+        validate_config(bad_alpha)
+
+    bad_sampling = yaml.safe_load(CONFIG_MEM_PATH.read_text())
+    bad_sampling["eval"]["memory"]["sampling"] = "kmeans"
+    with pytest.raises(ConfigError, match="sampling"):
+        validate_config(bad_sampling)
+
+    bad_unknown = yaml.safe_load(CONFIG_MEM_PATH.read_text())
+    bad_unknown["eval"]["memory"]["extra_flag"] = True
+    with pytest.raises(ConfigError, match="未知字段"):
+        validate_config(bad_unknown)
+
+    raw_no_mem = _raw()
+    raw_no_mem["ablation"][0]["memory"] = {"decouple_image_score": False}
+    with pytest.raises(ConfigError, match="eval.memory"):
+        validate_config(raw_no_mem)

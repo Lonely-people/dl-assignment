@@ -1,0 +1,123 @@
+# Memory-Augmented SimpleNet（记忆库增强 + 检测与定位解耦）正式实验配置
+#
+# 以 simplenet_base（configs/simplenet.yaml）为基准：
+# 1. 保持训练结构、骨干（wide_resnet50_2, layer2+layer3）、超参数与 training_config_sha256 完全一致；
+# 2. 推理阶段增加共享骨干特征记忆库分支 A_M(p) = min_m ||F_hat(p) - m_hat||_2^2；
+# 3. 仅使用 train/good 计算双分支分位数校准 (A - Q50) / (Q99 - Q50 + eps)，
+#    并在校准检索时排除记忆库中的同源训练图像（exclude_same_source: true）；
+# 4. 检测与定位解耦：image_score = max(Restore(A_S))，pixel_map = Restore(0.5*A_S_cal + 0.5*A_M_cal)。
+
+experiment:
+  name: simplenet_memory
+  seed: 42
+
+data:
+  image_size: [320, 320]  # [H, W]
+  train_split: train/good
+  validation: none
+  train_augmentation: none
+  mean: [0.485, 0.456, 0.406]
+  std: [0.229, 0.224, 0.225]
+  interpolation: bilinear
+
+model:
+  backbone: wide_resnet50_2
+  backbone_weights: IMAGENET1K_V1
+  layers: [layer2, layer3]
+  patch_size: 3
+  adapter_dim: 1536
+  adapter_bias: false
+  discriminator_hidden_dim: 1024
+  noise_std: 0.015
+  mix_noise: 1
+
+train:
+  epochs: 40
+  batch_size: 16
+  drop_last: true
+  optimizer: adamw
+  learning_rate: 0.0001
+  discriminator_lr_mult: 2.0
+  weight_decay: 0.00001
+  betas: [0.9, 0.999]
+  scheduler: cosine
+  min_lr: 0.000001
+  th_plus: 0.5
+  th_minus: -0.5
+  amp: true
+  num_workers: 2
+  checkpoint_rule: last_epoch
+  save_every: 10
+
+eval:
+  batch_size: 8
+  amp: false
+  interpolation: bilinear
+  align_corners: false
+  gaussian_sigma: 0.0
+  image_score: max_after_restore
+  save_raw_maps: false  # 15 类原始 float32 map 约占 6.0 GiB；若使用外部大容量 --runs-dir 可改为 true
+  memory:
+    enabled: true
+    memory_size: 4096
+    sampling: coreset
+    calibration: quantile
+    calibration_eps: 0.000001
+    exclude_same_source: true
+    fusion_alpha: 0.5
+    decouple_image_score: true
+    proj_dim: 128
+    candidate_pool_size: 40960
+
+# 预先登记的零重训消融实验（均复用同一锁定 checkpoint，覆盖预选 3 类 bottle/carpet/screw）：
+ablation:
+  # 1. 同 checkpoint 下的纯 SimpleNet 基线对照（alpha=1.0，无记忆库融合）
+  - name: simplenet_only
+    categories: [bottle, carpet, screw]
+    gaussian_sigma: 0.0
+    reuse_baseline_checkpoint: true
+    memory:
+      calibration: none
+      fusion_alpha: 1.0
+      decouple_image_score: true
+
+  # 2. 纯记忆库分支对照（alpha=0.0，仅使用特征最近邻距离）
+  - name: memory_only
+    categories: [bottle, carpet, screw]
+    gaussian_sigma: 0.0
+    reuse_baseline_checkpoint: true
+    memory:
+      fusion_alpha: 0.0
+      decouple_image_score: false
+
+  # 3. 耦合评分对照（检验“检测与定位解耦”：image_score 改取融合图 max）
+  - name: coupled_fusion
+    categories: [bottle, carpet, screw]
+    gaussian_sigma: 0.0
+    reuse_baseline_checkpoint: true
+    memory:
+      decouple_image_score: false
+
+  # 4. 未校准直接融合对照（检验 Q50/Q99 分位数校准的必要性）
+  - name: uncalibrated_fusion
+    categories: [bottle, carpet, screw]
+    gaussian_sigma: 0.0
+    reuse_baseline_checkpoint: true
+    memory:
+      calibration: none
+
+  # 5. 记忆库容量消融（1024 vs 4096）
+  - name: memory_size_1024
+    categories: [bottle, carpet, screw]
+    gaussian_sigma: 0.0
+    reuse_baseline_checkpoint: true
+    memory:
+      memory_size: 1024
+
+  # 6. 记忆库采样策略消融（均匀随机采样 vs 贪心 coreset）
+  - name: random_sampling
+    categories: [bottle, carpet, screw]
+    gaussian_sigma: 0.0
+    reuse_baseline_checkpoint: true
+    memory:
+      sampling: random

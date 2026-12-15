@@ -37,6 +37,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--data-root", required=True)
     parser.add_argument("--experiment-id", required=True)
     parser.add_argument("--runs-dir", default=str(DEFAULT_RUNS_DIR))
+    parser.add_argument(
+        "--baseline-runs-dir",
+        default=None,
+        help="当配置启用 baseline 复用时，基线实验所在目录（默认同 --runs-dir）",
+    )
     parser.add_argument("--device", default=None)
     parser.add_argument("--resume", action="store_true", help="train 阶段中断后续跑")
     parser.add_argument(
@@ -47,28 +52,45 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _resolve_checkpoint_source(
+    config,
+    experiment_dir: Path,
+    *,
+    runs_dir: Path,
+    baseline_runs_dir: str | None,
+) -> Path:
+    if config.baseline is None:
+        return experiment_dir
+    base_root = Path(baseline_runs_dir) if baseline_runs_dir is not None else runs_dir
+    return base_root / config.baseline["experiment_id"]
+
+
 def stage_plan(config, experiment_dir: Path) -> int:
     experiment_dir.mkdir(parents=True, exist_ok=True)
+    ablation_plans = []
+    for entry in config.ablations:
+        item = {
+            "name": entry["name"],
+            "categories": entry["categories"],
+            "gaussian_sigma": entry["gaussian_sigma"],
+            "ablation_config_sha256": config.ablation_config_sha256(entry["name"]),
+        }
+        if "memory" in entry:
+            item["memory"] = entry["memory"]
+        ablation_plans.append(item)
     plan = {
         "method": "SimpleNet",
         "experiment_id": config.name,
         "seed": config.seed,
         "training_config_sha256": config.training_config_sha256,
-        "categories": list(CATEGORIES),
+        "categories": list(config.categories),
         "model": config.model,
         "epochs": config.train["epochs"],
         "batch_size": config.train["batch_size"],
         "checkpoint_rule": config.train["checkpoint_rule"],
         "eval_rule": config.eval,
-        "ablations": [
-            {
-                "name": entry["name"],
-                "categories": entry["categories"],
-                "gaussian_sigma": entry["gaussian_sigma"],
-                "ablation_config_sha256": config.ablation_config_sha256(entry["name"]),
-            }
-            for entry in config.ablations
-        ],
+        "baseline": config.baseline,
+        "ablations": ablation_plans,
         "status": "AWAITING_STUDENT_CONFIRMATION",
     }
     target = write_json(experiment_dir / "experiment_plan.json", plan)
@@ -133,7 +155,14 @@ def _train_locked(config, data_root: str, experiment_dir: Path, device, resume: 
     return exit_code
 
 
-def _evaluate_locked(config, data_root: str, experiment_dir: Path, device) -> int:
+def _evaluate_locked(
+    config,
+    data_root: str,
+    experiment_dir: Path,
+    device,
+    *,
+    checkpoint_root: Path,
+) -> int:
     from simplenet.evaluator import evaluate_category
 
     try:
@@ -142,20 +171,24 @@ def _evaluate_locked(config, data_root: str, experiment_dir: Path, device) -> in
         print(f"锁定校验失败：{exc}", file=sys.stderr)
         return 2
     exit_code = 0
-    for category in CATEGORIES:
+    for category in config.categories:
         run_dir = experiment_dir / category
-        checkpoint = run_dir / "checkpoints" / "last.pt"
+        checkpoint = checkpoint_root / category / "checkpoints" / "last.pt"
         if not checkpoint.exists():
-            print(f"跳过 {category}：缺少 checkpoint", file=sys.stderr)
+            print(f"跳过 {category}：缺少 checkpoint {checkpoint}", file=sys.stderr)
             exit_code = 1
             continue
         try:
-            verify_checkpoint_manifest(experiment_dir, category)
+            verify_checkpoint_manifest(checkpoint_root, category)
         except LockError as exc:
             print(f"[{category}] 清单校验失败：{exc}", file=sys.stderr)
             exit_code = 1
             continue
         try:
+            if config.baseline is not None:
+                run_dir.mkdir(parents=True, exist_ok=True)
+                if not (run_dir / "config.resolved.yaml").exists():
+                    dump_resolved(config, str(run_dir / "config.resolved.yaml"))
             metrics = evaluate_category(
                 config, data_root, category, checkpoint, run_dir, device=device
             )
@@ -169,7 +202,14 @@ def _evaluate_locked(config, data_root: str, experiment_dir: Path, device) -> in
     return exit_code
 
 
-def _run_ablations(config, data_root: str, experiment_dir: Path, device) -> int:
+def _run_ablations(
+    config,
+    data_root: str,
+    experiment_dir: Path,
+    device,
+    *,
+    checkpoint_root: Path,
+) -> int:
     from simplenet.evaluator import evaluate_category
 
     try:
@@ -177,7 +217,7 @@ def _run_ablations(config, data_root: str, experiment_dir: Path, device) -> int:
     except LockError as exc:
         print(f"锁定校验失败：{exc}", file=sys.stderr)
         return 2
-    manifest_path = experiment_dir / "checkpoint_manifest.json"
+    manifest_path = checkpoint_root / "checkpoint_manifest.json"
     if not manifest_path.exists():
         print("错误：消融复用基线 checkpoint，先运行 seal-checkpoints。", file=sys.stderr)
         return 2
@@ -186,9 +226,9 @@ def _run_ablations(config, data_root: str, experiment_dir: Path, device) -> int:
         name = entry["name"]
         ablation_dir = experiment_dir / "ablations" / name
         for category in entry["categories"]:
-            baseline_checkpoint = experiment_dir / category / "checkpoints" / "last.pt"
+            baseline_checkpoint = checkpoint_root / category / "checkpoints" / "last.pt"
             try:
-                verify_checkpoint_manifest(experiment_dir, category)
+                verify_checkpoint_manifest(checkpoint_root, category)
             except LockError as exc:
                 print(f"[{name}/{category}] 清单校验失败：{exc}", file=sys.stderr)
                 exit_code = 1
@@ -197,7 +237,9 @@ def _run_ablations(config, data_root: str, experiment_dir: Path, device) -> int:
             run_dir.mkdir(parents=True, exist_ok=True)
             record = {
                 "ablation": entry,
-                "baseline_experiment_id": config.name,
+                "baseline_experiment_id": (
+                    config.baseline["experiment_id"] if config.baseline is not None else config.name
+                ),
                 "baseline_training_config_sha256": config.training_config_sha256,
                 "ablation_config_sha256": config.ablation_config_sha256(name),
                 "baseline_checkpoint_sha256": sha256_file(baseline_checkpoint),
@@ -214,6 +256,7 @@ def _run_ablations(config, data_root: str, experiment_dir: Path, device) -> int:
                     device=device,
                     gaussian_sigma=entry["gaussian_sigma"],
                     ablation_config_sha256=config.ablation_config_sha256(name),
+                    memory_overrides=entry.get("memory"),
                 )
             except (EvaluationError, RuntimeError) as exc:
                 print(f"[{name}/{category}] 消融失败：{exc}", file=sys.stderr)
@@ -238,14 +281,24 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as exc:
         print(f"参数错误：{exc}", file=sys.stderr)
         return 2
-    experiment_dir = Path(args.runs_dir) / args.experiment_id
+    runs_dir = Path(args.runs_dir)
+    experiment_dir = runs_dir / args.experiment_id
+    checkpoint_root = _resolve_checkpoint_source(
+        config, experiment_dir, runs_dir=runs_dir, baseline_runs_dir=args.baseline_runs_dir
+    )
     if args.stage == "plan":
         return stage_plan(config, experiment_dir)
     if args.stage == "lock":
         return stage_lock(config, experiment_dir, confirmed=args.confirm_plan)
     if args.stage == "train":
+        if config.baseline is not None:
+            print("错误：当前配置启用了 baseline checkpoint 复用，不支持 --stage train。", file=sys.stderr)
+            return 2
         return _train_locked(config, args.data_root, experiment_dir, args.device, args.resume)
     if args.stage == "seal-checkpoints":
+        if config.baseline is not None:
+            print("错误：当前配置启用了 baseline checkpoint 复用，无需 seal-checkpoints。", file=sys.stderr)
+            return 2
         try:
             path = seal_checkpoints(
                 experiment_dir, list(CATEGORIES), config=config, repo_root=REPO_ROOT
@@ -256,9 +309,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"checkpoint 清单已冻结：{path}")
         return 0
     if args.stage == "evaluate":
-        return _evaluate_locked(config, args.data_root, experiment_dir, args.device)
+        return _evaluate_locked(
+            config, args.data_root, experiment_dir, args.device, checkpoint_root=checkpoint_root
+        )
     if args.stage == "ablation":
-        return _run_ablations(config, args.data_root, experiment_dir, args.device)
+        return _run_ablations(
+            config, args.data_root, experiment_dir, args.device, checkpoint_root=checkpoint_root
+        )
     return 2
 
 

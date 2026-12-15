@@ -70,12 +70,42 @@ _EVAL_KEYS = {
     "gaussian_sigma",
     "image_score",
     "save_raw_maps",
+    "memory",
 }
+_OPTIONAL_EVAL_KEYS = {"memory"}
+_MEMORY_KEYS = {
+    "enabled",
+    "memory_size",
+    "sampling",
+    "calibration",
+    "calibration_eps",
+    "exclude_same_source",
+    "fusion_alpha",
+    "decouple_image_score",
+    "proj_dim",
+    "candidate_pool_size",
+}
+_MEMORY_DEFAULTS: dict[str, Any] = {
+    "enabled": True,
+    "memory_size": 4096,
+    "sampling": "coreset",
+    "calibration": "quantile",
+    "calibration_eps": 1e-6,
+    "exclude_same_source": True,
+    "fusion_alpha": 0.5,
+    "decouple_image_score": True,
+    "proj_dim": 128,
+    "candidate_pool_size": 40960,
+}
+_MEMORY_SAMPLING = ("coreset", "random")
+_MEMORY_CALIBRATION = ("quantile", "none")
+_BASELINE_KEYS = {"experiment_id", "categories"}
 _ABLATION_KEYS = {
     "name",
     "categories",
     "gaussian_sigma",
     "reuse_baseline_checkpoint",
+    "memory",
 }
 
 _BACKBONES = ("wide_resnet50_2", "resnet50", "resnet18")
@@ -291,6 +321,61 @@ def _validate_train(section: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _validate_memory(
+    section: Any,
+    *,
+    where: str = "eval.memory",
+    base: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    if not isinstance(section, dict):
+        raise ConfigError(f"{where} 必须是映射。")
+    unknown = set(section) - _MEMORY_KEYS
+    if unknown:
+        raise ConfigError(f"`{where}` 存在未知字段：{sorted(unknown)}")
+    merged = dict(_MEMORY_DEFAULTS if base is None else base)
+    merged.update(section)
+
+    if not isinstance(merged["enabled"], bool):
+        raise ConfigError(f"{where}.enabled 必须是布尔值。")
+    memory_size = merged["memory_size"]
+    if not _is_int(memory_size) or memory_size <= 0:
+        raise ConfigError(f"{where}.memory_size 必须是正整数，收到 {memory_size!r}")
+    sampling = _require_choice(merged["sampling"], _MEMORY_SAMPLING, f"{where}.sampling")
+    calibration = _require_choice(
+        merged["calibration"], _MEMORY_CALIBRATION, f"{where}.calibration"
+    )
+    calibration_eps = _require_number(
+        merged["calibration_eps"], f"{where}.calibration_eps", positive=True
+    )
+    if not isinstance(merged["exclude_same_source"], bool):
+        raise ConfigError(f"{where}.exclude_same_source 必须是布尔值。")
+    fusion_alpha = _require_number(merged["fusion_alpha"], f"{where}.fusion_alpha")
+    if fusion_alpha > 1.0:
+        raise ConfigError(f"{where}.fusion_alpha 必须在 [0, 1] 内，收到 {fusion_alpha!r}")
+    if not isinstance(merged["decouple_image_score"], bool):
+        raise ConfigError(f"{where}.decouple_image_score 必须是布尔值。")
+    proj_dim = merged["proj_dim"]
+    if not _is_int(proj_dim) or proj_dim <= 0:
+        raise ConfigError(f"{where}.proj_dim 必须是正整数，收到 {proj_dim!r}")
+    candidate_pool_size = merged["candidate_pool_size"]
+    if not _is_int(candidate_pool_size) or candidate_pool_size <= 0:
+        raise ConfigError(
+            f"{where}.candidate_pool_size 必须是正整数，收到 {candidate_pool_size!r}"
+        )
+    return {
+        "enabled": merged["enabled"],
+        "memory_size": int(memory_size),
+        "sampling": sampling,
+        "calibration": calibration,
+        "calibration_eps": calibration_eps,
+        "exclude_same_source": merged["exclude_same_source"],
+        "fusion_alpha": float(fusion_alpha),
+        "decouple_image_score": merged["decouple_image_score"],
+        "proj_dim": int(proj_dim),
+        "candidate_pool_size": int(candidate_pool_size),
+    }
+
+
 def _validate_eval(section: dict[str, Any]) -> dict[str, Any]:
     batch_size = section["batch_size"]
     if not _is_int(batch_size) or batch_size <= 0:
@@ -304,7 +389,7 @@ def _validate_eval(section: dict[str, Any]) -> dict[str, Any]:
     _require_choice(section["image_score"], ("max_after_restore",), "eval.image_score")
     if not isinstance(section["save_raw_maps"], bool):
         raise ConfigError("eval.save_raw_maps 必须是布尔值。")
-    return {
+    validated: dict[str, Any] = {
         "batch_size": batch_size,
         "amp": section["amp"],
         "interpolation": section["interpolation"],
@@ -313,9 +398,42 @@ def _validate_eval(section: dict[str, Any]) -> dict[str, Any]:
         "image_score": section["image_score"],
         "save_raw_maps": section["save_raw_maps"],
     }
+    if "memory" in section:
+        validated["memory"] = _validate_memory(section["memory"])
+    return validated
 
 
-def _validate_ablation_entry(entry: Any, index: int) -> dict[str, Any]:
+def _validate_baseline(section: Any) -> dict[str, Any] | None:
+    if section is None:
+        return None
+    if not isinstance(section, dict):
+        raise ConfigError("`baseline` 段必须是映射。")
+    unknown = set(section) - _BASELINE_KEYS
+    if unknown:
+        raise ConfigError(f"`baseline` 段存在未知字段：{sorted(unknown)}")
+    missing = _BASELINE_KEYS - set(section)
+    if missing:
+        raise ConfigError(f"`baseline` 段缺少字段：{sorted(missing)}")
+    exp_id = section["experiment_id"]
+    if not isinstance(exp_id, str) or not exp_id or not all(c.isalnum() or c in "_-" for c in exp_id):
+        raise ConfigError(f"baseline.experiment_id 只能含字母、数字、`_`、`-`，收到 {exp_id!r}")
+    categories = section["categories"]
+    if not isinstance(categories, list) or not categories:
+        raise ConfigError(f"baseline.categories 必须是非空类别列表，收到 {categories!r}")
+    if len(set(categories)) != len(categories):
+        raise ConfigError(f"baseline.categories 存在重复：{categories!r}")
+    unknown_categories = set(categories) - set(CATEGORIES)
+    if unknown_categories:
+        raise ConfigError(f"baseline.categories 含未知类别 {sorted(unknown_categories)}")
+    return {"experiment_id": exp_id, "categories": list(categories)}
+
+
+def _validate_ablation_entry(
+    entry: Any,
+    index: int,
+    *,
+    base_memory: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
     where = f"ablation[{index}]"
     if not isinstance(entry, dict):
         raise ConfigError(f"{where} 必须是映射。")
@@ -340,19 +458,35 @@ def _validate_ablation_entry(entry: Any, index: int) -> dict[str, Any]:
     reuse = entry.get("reuse_baseline_checkpoint", True)
     if reuse is not True:
         raise ConfigError(f"{where}.reuse_baseline_checkpoint 必须为 true（本项目推理消融不重训）。")
-    return {
+    validated: dict[str, Any] = {
         "name": name,
         "categories": list(categories),
         "gaussian_sigma": gaussian_sigma,
         "reuse_baseline_checkpoint": True,
     }
+    if "memory" in entry:
+        if base_memory is None:
+            raise ConfigError(f"{where}.memory 需要先在 eval.memory 中启用记忆库配置。")
+        merged_memory = _validate_memory(
+            entry["memory"], where=f"{where}.memory", base=base_memory
+        )
+        # 仅保留覆盖字段的规范化值，既完整检验合法性，又保持记录简洁。
+        validated["memory"] = {key: merged_memory[key] for key in entry["memory"]}
+    return validated
 
 
-def _validate_ablations(raw: Any) -> list[dict[str, Any]]:
+def _validate_ablations(
+    raw: Any,
+    *,
+    base_memory: Mapping[str, Any] | None = None,
+) -> list[dict[str, Any]]:
     if raw is None:
         return []
     entries = raw if isinstance(raw, list) else [raw]
-    validated = [_validate_ablation_entry(entry, i) for i, entry in enumerate(entries)]
+    validated = [
+        _validate_ablation_entry(entry, i, base_memory=base_memory)
+        for i, entry in enumerate(entries)
+    ]
     names = [entry["name"] for entry in validated]
     if len(set(names)) != len(names):
         raise ConfigError(f"ablation 名称重复：{names}")
@@ -399,6 +533,17 @@ class Config:
         return tuple(_thaw(entry) for entry in self._payload["ablations"])
 
     @property
+    def baseline(self) -> dict[str, Any] | None:
+        raw = self._payload.get("baseline")
+        return _thaw(raw) if raw is not None else None
+
+    @property
+    def categories(self) -> tuple[str, ...]:
+        if self.baseline is not None:
+            return tuple(self.baseline["categories"])
+        return CATEGORIES
+
+    @property
     def name(self) -> str:
         return self.experiment["name"]
 
@@ -431,7 +576,7 @@ class Config:
     def effective(self) -> dict[str, Any]:
         lr = self.train["learning_rate"]
         disc_lr = lr * self.train["discriminator_lr_mult"]
-        return {
+        payload = {
             "experiment": self.experiment,
             "data": self.data,
             "model": self.model,
@@ -463,12 +608,15 @@ class Config:
                 },
             },
         }
+        if self.baseline is not None:
+            payload["baseline"] = self.baseline
+        return payload
 
 
 def validate_config(raw: Mapping[str, Any]) -> Config:
     if not isinstance(raw, Mapping):
         raise ConfigError("配置根节点必须是映射。")
-    allowed_top = {"experiment", "data", "model", "train", "eval", "ablation"}
+    allowed_top = {"experiment", "data", "model", "train", "eval", "ablation", "baseline"}
     unknown = set(raw) - allowed_top
     if unknown:
         raise ConfigError(f"配置顶层存在未知段：{sorted(unknown)}")
@@ -476,27 +624,31 @@ def validate_config(raw: Mapping[str, Any]) -> Config:
     data = _validate_data(_require_section(raw, "data", _DATA_KEYS))
     model = _validate_model(_require_section(raw, "model", _MODEL_KEYS, optional=_OPTIONAL_MODEL_KEYS))
     train = _validate_train(_require_section(raw, "train", _TRAIN_KEYS))
-    eval_section = _validate_eval(_require_section(raw, "eval", _EVAL_KEYS))
-    ablations = _validate_ablations(raw.get("ablation"))
+    eval_section = _validate_eval(
+        _require_section(raw, "eval", _EVAL_KEYS, optional=_OPTIONAL_EVAL_KEYS)
+    )
+    baseline = _validate_baseline(raw.get("baseline"))
+    ablations = _validate_ablations(raw.get("ablation"), base_memory=eval_section.get("memory"))
     training_hash = _sha256(
         _canonical({"seed": experiment["seed"], "data": data, "model": model, "train": train})
     )
+    payload: dict[str, Any] = {
+        "experiment": experiment,
+        "data": data,
+        "model": model,
+        "train": train,
+        "eval": eval_section,
+        "ablations": ablations,
+    }
+    if baseline is not None:
+        payload["baseline"] = baseline
     return Config(
-        _payload=_freeze(
-            {
-                "experiment": experiment,
-                "data": data,
-                "model": model,
-                "train": train,
-                "eval": eval_section,
-                "ablations": ablations,
-            }
-        ),
+        _payload=_freeze(payload),
         training_config_sha256=training_hash,
     )
 
 
-_ALLOWED_OVERRIDE_ROOTS = {"experiment", "data", "model", "train", "eval", "ablation"}
+_ALLOWED_OVERRIDE_ROOTS = {"experiment", "data", "model", "train", "eval", "ablation", "baseline"}
 
 
 def _parse_override(override: str) -> tuple[list[str], Any]:

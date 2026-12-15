@@ -113,15 +113,50 @@ def failure_reason(experiment_dir: Path, *, check_lock: bool) -> str | None:
     if not check_lock:
         return None
     lock_path = experiment_dir / "experiment_lock.json"
-    manifest_path = experiment_dir / "checkpoint_manifest.json"
     if not lock_path.is_file():
         return f"缺少 {lock_path}；拒绝正式汇总"
+    lock_payload = json.loads(lock_path.read_text(encoding="utf-8"))
+    if lock_payload.get("baseline") is not None:
+        # 复用基线 checkpoint 时，清单位于基线实验目录，本目录仅要求存在有效的锁定文件。
+        return None
+    manifest_path = experiment_dir / "checkpoint_manifest.json"
     if not manifest_path.is_file():
         return f"缺少 {manifest_path}；拒绝正式汇总"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if manifest.get("lock_sha256") != sha256_file(lock_path):
         return "checkpoint 清单不是由当前锁定文件生成"
     return None
+
+
+def summarize_ablation_groups(ablations: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """按消融名称聚合子集均值，便于对比同名消融与基线同子集的差异。"""
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for entry in ablations:
+        grouped.setdefault(entry["ablation"], []).append(entry)
+    summaries: list[dict[str, Any]] = []
+    for name, items in grouped.items():
+        n = len(items)
+        img_mean = sum(item["image_auroc"] for item in items) / n
+        pix_mean = sum(item["pixel_auroc"] for item in items) / n
+        has_deltas = all("image_delta" in item and "pixel_delta" in item for item in items)
+        record: dict[str, Any] = {
+            "ablation": name,
+            "categories": [item["category"] for item in items],
+            "n_categories": n,
+            "image_auroc": img_mean,
+            "pixel_auroc": pix_mean,
+            "image_auroc_4dp": _fmt(img_mean),
+            "pixel_auroc_4dp": _fmt(pix_mean),
+        }
+        if has_deltas:
+            img_delta = sum(item["image_delta"] for item in items) / n
+            pix_delta = sum(item["pixel_delta"] for item in items) / n
+            record["image_delta"] = img_delta
+            record["pixel_delta"] = pix_delta
+            record["image_delta_4dp"] = f"{img_delta:+.4f}"
+            record["pixel_delta_4dp"] = f"{pix_delta:+.4f}"
+        summaries.append(record)
+    return summaries
 
 
 def build_summary(
@@ -162,6 +197,7 @@ def build_summary(
             if key in entry:
                 entry[key + "_4dp"] = f"{entry[key]:+.4f}"
     summary["ablations"] = ablations
+    summary["ablation_groups"] = summarize_ablation_groups(ablations)
     summary["lock_check_error"] = failure_reason(experiment_dir, check_lock=check_lock)
     return summary, rows
 
@@ -217,7 +253,7 @@ def results_markdown(rows: list[dict[str, Any]], summary: dict[str, Any]) -> str
     if summary["ablations"]:
         lines += [
             "",
-            "## 消融（复用基线 checkpoint，仅改推理平滑）",
+            "## 消融（复用基线 checkpoint，仅改推理/记忆库与融合规则）",
             "",
             "| Ablation | Category | Gaussian Sigma | Image AUROC | ΔImage | Pixel AUROC | ΔPixel |",
             "|---|---|---:|---:|---:|---:|---:|",
@@ -231,6 +267,21 @@ def results_markdown(rows: list[dict[str, Any]], summary: dict[str, Any]) -> str
                 f"| {entry['image_auroc_4dp']} | {image_delta} "
                 f"| {entry['pixel_auroc_4dp']} | {pixel_delta} |"
             )
+        if summary.get("ablation_groups"):
+            lines += [
+                "",
+                "### 消融子集均值（与主方法相同类别子集对比）",
+                "",
+                "| Ablation | Categories | Image AUROC | ΔImage | Pixel AUROC | ΔPixel |",
+                "|---|---|---:|---:|---:|---:|",
+            ]
+            for group in summary["ablation_groups"]:
+                cats = ", ".join(group["categories"])
+                lines.append(
+                    f"| {group['ablation']} | {cats} | {group['image_auroc_4dp']} "
+                    f"| {group.get('image_delta_4dp', '—')} | {group['pixel_auroc_4dp']} "
+                    f"| {group.get('pixel_delta_4dp', '—')} |"
+                )
     lines.append("")
     return "\n".join(lines)
 

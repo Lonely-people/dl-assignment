@@ -308,16 +308,30 @@ class SimpleNet(nn.Module):
         return true_logits, fake_logits
 
     @torch.inference_mode()
-    def predict_patch_scores(self, images: torch.Tensor) -> torch.Tensor:
-        """推理前向：不加噪声，返回 ``[B, 1, H_ref, W_ref]`` 连续异常分数（越大越异常）。"""
+    def predict_patch_scores_from_features(self, aggregated: torch.Tensor) -> torch.Tensor:
+        """从聚合特征 ``[B, D_in, H_ref, W_ref]`` 计算连续 patch 异常分数 ``[B, 1, H_ref, W_ref]``。"""
         self.eval()
-        aggregated = self.extract_features(images)
         batch, channels, height, width = aggregated.shape
         flat = aggregated.permute(0, 2, 3, 1).reshape(batch * height * width, channels)
         adapted = self.adapter(flat)
         logits = self.discriminator(adapted)
         # 训练目标为正常特征输出 >= +0.5、异常特征 <= -0.5，因此取 -logits 作为异常度
-        scores = -logits.float().reshape(batch, height, width, 1).permute(0, 3, 1, 2).contiguous()
+        return -logits.float().reshape(batch, height, width, 1).permute(0, 3, 1, 2).contiguous()
+
+    @torch.inference_mode()
+    def predict_features_and_patch_scores(
+        self, images: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """单次骨干前向同时返回聚合特征 ``[B, D_in, H_ref, W_ref]`` 与 patch 异常分数。"""
+        self.eval()
+        aggregated = self.extract_features(images)
+        scores = self.predict_patch_scores_from_features(aggregated)
+        return aggregated, scores
+
+    @torch.inference_mode()
+    def predict_patch_scores(self, images: torch.Tensor) -> torch.Tensor:
+        """推理前向：不加噪声，返回 ``[B, 1, H_ref, W_ref]`` 连续异常分数（越大越异常）。"""
+        _, scores = self.predict_features_and_patch_scores(images)
         return scores
 
 

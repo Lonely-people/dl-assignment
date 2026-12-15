@@ -155,6 +155,9 @@ def test_predict_patch_scores_is_deterministic() -> None:
     x = torch.randn(2, 3, 64, 64, generator=torch.Generator().manual_seed(5))
     s1 = model.predict_patch_scores(x)
     s2 = model.predict_patch_scores(x)
+    feats, s3 = model.predict_features_and_patch_scores(x)
     assert s1.shape == (2, 1, 8, 8)
+    assert feats.shape == (2, 384, 8, 8)
     assert s1.dtype == torch.float32
     assert torch.equal(s1, s2)
+    assert torch.equal(s1, s3)

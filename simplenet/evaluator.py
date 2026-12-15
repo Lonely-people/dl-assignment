@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import csv
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
-from stfpm.data import MVTecEvalDataset, collate_eval_batch
+from stfpm.data import MVTecEvalDataset, MVTecTrainDataset, collate_eval_batch
 from stfpm.evaluator import (
     CategoryPrediction,
     EvaluationError,
@@ -22,6 +22,13 @@ from stfpm.utils import Timer, cuda_memory_stats, resolve_device, sha256_file, w
 from .anomaly_map import restore_and_score, upsample_anomaly_map
 from .config import Config
 from .locking import verify_checkpoint_identity
+from .memory import (
+    CalibrationStats,
+    MemoryBank,
+    build_memory_bank_and_calibration,
+    compute_memory_distance,
+    fuse_calibrated_maps,
+)
 from .model import BackboneExtractor, SimpleNet, backbone_from_checkpoint, build_simplenet
 
 
@@ -72,6 +79,9 @@ def predict_category(
     gaussian_sigma: float,
     map_dir: Path | None,
     batch_size: int,
+    memory_bank: MemoryBank | None = None,
+    calibration_stats: CalibrationStats | None = None,
+    memory_cfg: Mapping[str, Any] | None = None,
 ) -> CategoryPrediction:
     loader = DataLoader(
         dataset,
@@ -84,12 +94,41 @@ def predict_category(
     prediction = CategoryPrediction(category=dataset.category)
     for images, metadata in loader:
         images = images.to(device)
-        patch_scores = model.predict_patch_scores(images)
-        upsampled = upsample_anomaly_map(
-            patch_scores, config.image_size, gaussian_sigma=gaussian_sigma
-        )
+        if memory_bank is None:
+            patch_scores = model.predict_patch_scores(images)
+            upsampled_pixel = upsample_anomaly_map(
+                patch_scores, config.image_size, gaussian_sigma=gaussian_sigma
+            )
+            upsampled_image = None
+        else:
+            if memory_cfg is None:
+                raise EvaluationError("传入 memory_bank 时必须同时提供 memory_cfg")
+            features, patch_s = model.predict_features_and_patch_scores(images)
+            patch_m = compute_memory_distance(features, memory_bank.features)
+            patch_fused = fuse_calibrated_maps(
+                patch_s,
+                patch_m,
+                calibration_stats,
+                calibration=str(memory_cfg["calibration"]),
+                fusion_alpha=float(memory_cfg["fusion_alpha"]),
+            )
+            upsampled_pixel = upsample_anomaly_map(
+                patch_fused, config.image_size, gaussian_sigma=gaussian_sigma
+            )
+            upsampled_image = (
+                upsample_anomaly_map(patch_s, config.image_size, gaussian_sigma=gaussian_sigma)
+                if bool(memory_cfg["decouple_image_score"])
+                else None
+            )
+
         for index, meta in enumerate(metadata):
-            anomaly_map, score = restore_and_score(upsampled[index : index + 1], meta.orig_hw)
+            anomaly_map, coupled_score = restore_and_score(
+                upsampled_pixel[index : index + 1], meta.orig_hw
+            )
+            if upsampled_image is not None:
+                _, score = restore_and_score(upsampled_image[index : index + 1], meta.orig_hw)
+            else:
+                score = coupled_score
             if anomaly_map.shape != meta.orig_hw:
                 raise EvaluationError(
                     f"{meta.sample_id}: 异常图 {anomaly_map.shape} != 原尺寸 {meta.orig_hw}"
@@ -118,6 +157,20 @@ def predict_category(
     return prediction
 
 
+def _resolve_memory_config(
+    eval_config: Mapping[str, Any],
+    memory_overrides: Mapping[str, Any] | None,
+) -> dict[str, Any] | None:
+    base_memory = eval_config.get("memory")
+    if memory_overrides is None:
+        return dict(base_memory) if base_memory is not None else None
+    if base_memory is None:
+        raise EvaluationError("传入了 memory_overrides，但配置未启用 eval.memory")
+    merged = dict(base_memory)
+    merged.update(memory_overrides)
+    return merged
+
+
 def evaluate_category(
     config: Config,
     data_root: str | Path,
@@ -131,6 +184,7 @@ def evaluate_category(
     subprocess_timeout: float | None = None,
     backbone: BackboneExtractor | None = None,
     ablation_config_sha256: str | None = None,
+    memory_overrides: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     run_path = Path(run_dir)
     try:
@@ -145,13 +199,52 @@ def evaluate_category(
     torch_device = resolve_device(device)
     eval_config = config.eval
     use_sigma = float(eval_config["gaussian_sigma"] if gaussian_sigma is None else gaussian_sigma)
+    memory_cfg = _resolve_memory_config(eval_config, memory_overrides)
+    use_memory = bool(memory_cfg is not None and memory_cfg.get("enabled", False))
 
     model = build_simplenet_from_checkpoint(
         checkpoint, config, category, torch_device, backbone=backbone
     )
+    run_path.mkdir(parents=True, exist_ok=True)
+
+    memory_bank: MemoryBank | None = None
+    calibration_stats: CalibrationStats | None = None
+    memory_build_seconds: float | None = None
+    if use_memory:
+        assert memory_cfg is not None
+        train_dataset = MVTecTrainDataset(data_root, category, config.image_size)
+        memory_bank, calibration_stats, memory_build_seconds = build_memory_bank_and_calibration(
+            model,
+            train_dataset,
+            device=torch_device,
+            memory_size=int(memory_cfg["memory_size"]),
+            sampling=str(memory_cfg["sampling"]),
+            batch_size=int(eval_config["batch_size"]),
+            seed=config.seed,
+            calibration_eps=float(memory_cfg["calibration_eps"]),
+            exclude_same_source=bool(memory_cfg["exclude_same_source"]),
+            proj_dim=int(memory_cfg["proj_dim"]),
+            candidate_pool_size=int(memory_cfg["candidate_pool_size"]),
+        )
+        write_json(
+            run_path / "memory_calibration.json",
+            {
+                "category": category,
+                "seed": config.seed,
+                "memory_config": memory_cfg,
+                "memory_bank": {
+                    "size": int(memory_bank.features.shape[0]),
+                    "feature_dim": int(memory_bank.feature_dim),
+                    "sampling": memory_bank.sampling,
+                    "n_train_images": memory_bank.n_train_images,
+                },
+                "calibration": calibration_stats.to_dict(),
+                "build_seconds": memory_build_seconds,
+            },
+        )
+
     dataset = MVTecEvalDataset(data_root, category, config.image_size)
     counts = dataset.counts()
-    run_path.mkdir(parents=True, exist_ok=True)
     map_dir = run_path / "maps" if eval_config["save_raw_maps"] else None
 
     timer = Timer()
@@ -164,6 +257,9 @@ def evaluate_category(
         gaussian_sigma=use_sigma,
         map_dir=map_dir,
         batch_size=int(eval_config["batch_size"]),
+        memory_bank=memory_bank,
+        calibration_stats=calibration_stats,
+        memory_cfg=memory_cfg,
     )
     inference_seconds = timer.stop("inference")
 
@@ -202,6 +298,13 @@ def evaluate_category(
         "cuda_memory": cuda_memory_stats(torch_device),
         "metrics_module": str(metrics_path),
     }
+    if use_memory and memory_cfg is not None and calibration_stats is not None:
+        metrics_payload["memory"] = {
+            **memory_cfg,
+            "actual_memory_size": int(memory_bank.features.shape[0]),
+            "build_seconds": memory_build_seconds,
+            "calibration_stats": calibration_stats.to_dict(),
+        }
     write_json(run_path / "metrics.json", metrics_payload)
 
     index_path = run_path / "prediction_index.csv"
