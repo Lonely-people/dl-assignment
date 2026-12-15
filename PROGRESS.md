@@ -924,3 +924,10 @@
 - 配置：P4 选择并维持已有 batch 16，因完整 batch 仅丢弃 1 张；正式配置仍待 P5 确认。依赖变更：无。
 - 阻塞/风险：历史课程函数压测峰值 7,878 MiB，超过当时可用 RAM 60%；先前 1,435 MiB 是已移除的替代算法结果，不能当作课程函数结果。正式评测前需解决内存问题且遵守课程统一评分要求。未验证 50 epoch 收敛，不启动正式长训练或锁定正式计划。
 - 下一项：基于训练数据补充 P5 收敛证据与资源计划；在正式测试前解决精确课程评分器内存风险，并由学生确认完整方案。
+
+## P8 — SimpleNet 报告更新（2026-12-15）
+
+- 状态：报告更新 DONE，学生复核待完成。保留原稿，新增 docs/report/更新版/ 两份 Markdown、Word 与 PDF，更新 docs/AI_USAGE.md。
+- 执行：PATH 前置 /usr/bin 后运行 uv run --locked --no-sync python /tmp/sn_update.py（另加 --compact 生成精简版，临时脚本调用原 build_docx.py），pdfinfo、pdftotext、pdftoppm 检查输出。默认 soffice 与本机 glibc 不兼容，改用系统 LibreOffice。
+- 核验：7 组 MVTec AD × 15 类、2 组 VisA × 12 类的 metrics.json 与 train_summary.json 完成状态及训练配置哈希一致，逐组重算宏平均与 summary.json 一致。40 轮 0.9763 / 0.9744，60 轮 0.9807 / 0.9763。精简版 10 页，完整版 16 页。
+- 未修改配置或依赖，未重跑模型、课程评分或单元测试。原始案例图和含案例图的排版文件留在本地，Git 仅记录正文和说明。历史隔离问题及单种子限制见正文。
