@@ -1,3 +1,31 @@
+## CSM-SimpleNet（跨尺度错配伪异常）正式 15 类实验、全量评测与消融（2026-12-15，`feat/simplenet-csm`）
+
+- 状态：DONE（`simplenet_csm` 独立实验的计划锁定、15 类正式训练、checkpoint 清单冻结、15 类全量课程指标评测、`gaussian_smoothing` 推理消融及汇总均已完成，`lock_check_error: null`）。本实验仅作跨尺度错配方法验证，不覆盖已锁定的 `simplenet_base`（320×320）主结果。
+- 存储位置：`runs/simplenet_csm`（占 **11 GiB**，保留全部 checkpoints、原尺寸 float32 `.npy` 异常图 `raw_maps_retained: true` 及消融产物）。
+- 基准分支：从 `feat/simplenet`（`d810053`，`simplenet_base` 基准）新建分支 `feat/simplenet-csm`，`csm_lambda=0.25`。
+- 执行命令（真实运行，exit 0）：
+  ```bash
+  uv run --locked --no-sync python -m scripts.simplenet_run_all --stage plan --config configs/simplenet_csm.yaml --data-root dataset1 --experiment-id simplenet_csm
+  uv run --locked --no-sync python -m scripts.simplenet_run_all --stage lock --config configs/simplenet_csm.yaml --data-root dataset1 --experiment-id simplenet_csm --confirm-plan
+  uv run --locked --no-sync python -u -m scripts.simplenet_run_all --stage train --config configs/simplenet_csm.yaml --data-root dataset1 --experiment-id simplenet_csm --device cuda
+  uv run --locked --no-sync python -m scripts.simplenet_run_all --stage seal-checkpoints --config configs/simplenet_csm.yaml --data-root dataset1 --experiment-id simplenet_csm
+  uv run --locked --no-sync python -u -m scripts.simplenet_run_all --stage evaluate --config configs/simplenet_csm.yaml --data-root dataset1 --experiment-id simplenet_csm --device cuda
+  uv run --locked --no-sync python -u -m scripts.simplenet_run_all --stage ablation --config configs/simplenet_csm.yaml --data-root dataset1 --experiment-id simplenet_csm --device cuda
+  uv run --locked --no-sync python -m scripts.simplenet_summarize --experiment-id simplenet_csm
+  ```
+- 训练与评测实测统计（15 类，各 40 epochs，320×320，CUDA）：
+  - `n_train` 合计 **3,629**；总优化步数 **8,840**，AMP 跳过步数 **0**，总训练耗时 **3107.39 秒**（wall-clock 52m59s）。
+  - 训练峰值显存：`max_memory_allocated` **1,571,109,888 bytes（约 1.46 GiB）**，`max_memory_reserved` **2,237,661,184 bytes（约 2.08 GiB）**；可训练参数 **3,936,256**（与 `simplenet_base` 一致）。
+  - 全量评测（`n_test_good=467`、`n_test_anomaly=1258`，合计 1,725 张）：推理总耗时 **85.70 秒**，子进程课程指标耗时 **619.53 秒**。
+- 15 类等权宏平均（先平均后舍入）：
+  - **Image AUROC = 0.977837（0.9778）**，**Pixel AUROC = 0.971412（0.9714）**。
+  - 对比 `simplenet_base`（320×320：Image `0.976336` / Pixel `0.974427`）：Image AUROC 提升 `+0.001501`（`toothbrush` `+0.0278`、`screw` `+0.0190`、`grid` `+0.0025`），Pixel AUROC 变化 `-0.003015`（部分纹理类如 `carpet`/`tile` 有小幅回落，印证了“同位置纹理兼容导致错配伪异常假阳性标签”的预期风险）。
+- 消融 `gaussian_smoothing`（复用同一 checkpoint，仅推理端 `gaussian_sigma: 0.0 -> 4.0`）：
+  - `carpet`: Image `0.9811`（`+0.0000`），Pixel `0.9726`（`+0.0007`）；
+  - `bottle`: Image `1.0000`（`+0.0008`），Pixel `0.9797`（`+0.0002`）；
+  - `screw`: Image `0.9162`（`-0.0066`），Pixel `0.9811`（`+0.0020`）。
+- 汇总产物：`runs/simplenet_csm/results.md`、`runs/simplenet_csm/results.csv`、`runs/simplenet_csm/summary.json`。
+
 ## CSM-SimpleNet（跨尺度错配伪异常）实现与冒烟验证（2026-12-15，`feat/simplenet-csm`）
 
 - 状态：DONE（仅完成代码实现、配置、离线单测与 `bottle/train/good` 1-epoch CUDA 冒烟）；正式 15 类计划锁定、训练与评测 `NOT_RUN`（需先经学生确认且不得覆盖已锁定的 `simplenet_base`）。
