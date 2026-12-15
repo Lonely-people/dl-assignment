@@ -1,3 +1,34 @@
+## 双分支空间一致性与峰值-区域联合评分复用评测与 6 项消融（2026-12-16，`feat/simplenet-consistent-scoring`）
+
+- 状态：DONE（`simplenet_consistent_scoring_reuse` 的 `plan`、`lock --confirm-plan`、15 类全量 CUDA 评测、6 项零重训消融及 `simplenet_summarize` 汇总均已完成，`lock_check_error: null`）。
+- 存储位置：`/home/nyans/Desktop/dl-assignment/runs/simplenet_consistent_scoring_reuse`（占 **2.9 MiB**，`raw_maps_retained: false`，复用 `runs/simplenet_memory` 已封存 15 类 checkpoint，未重训且未改动任何源码或 `metrics.py`）。
+- 执行命令（真实运行，exit 0）：
+  ```bash
+  cd /home/nyans/Desktop/dl-assignment-consistent-scoring
+  /home/nyans/Desktop/dl-assignment/.venv/bin/python -m scripts.simplenet_run_all --stage plan --config configs/simplenet_consistent_scoring_reuse.yaml --data-root /home/nyans/Desktop/dl-assignment/dataset1 --experiment-id simplenet_consistent_scoring_reuse --runs-dir /home/nyans/Desktop/dl-assignment/runs --baseline-runs-dir /home/nyans/Desktop/dl-assignment/runs
+  /home/nyans/Desktop/dl-assignment/.venv/bin/python -m scripts.simplenet_run_all --stage lock --config configs/simplenet_consistent_scoring_reuse.yaml --data-root /home/nyans/Desktop/dl-assignment/dataset1 --experiment-id simplenet_consistent_scoring_reuse --runs-dir /home/nyans/Desktop/dl-assignment/runs --baseline-runs-dir /home/nyans/Desktop/dl-assignment/runs --confirm-plan
+  /home/nyans/Desktop/dl-assignment/.venv/bin/python -u -m scripts.simplenet_run_all --stage evaluate --config configs/simplenet_consistent_scoring_reuse.yaml --data-root /home/nyans/Desktop/dl-assignment/dataset1 --experiment-id simplenet_consistent_scoring_reuse --runs-dir /home/nyans/Desktop/dl-assignment/runs --baseline-runs-dir /home/nyans/Desktop/dl-assignment/runs --device cuda
+  /home/nyans/Desktop/dl-assignment/.venv/bin/python -u -m scripts.simplenet_run_all --stage ablation --config configs/simplenet_consistent_scoring_reuse.yaml --data-root /home/nyans/Desktop/dl-assignment/dataset1 --experiment-id simplenet_consistent_scoring_reuse --runs-dir /home/nyans/Desktop/dl-assignment/runs --baseline-runs-dir /home/nyans/Desktop/dl-assignment/runs --device cuda
+  /home/nyans/Desktop/dl-assignment/.venv/bin/python -m scripts.simplenet_summarize --experiment-id simplenet_consistent_scoring_reuse --runs-dir /home/nyans/Desktop/dl-assignment/runs
+  ```
+- 评测开销统计（15 类，`n_test_good=467`、`n_test_anomaly=1,258`，合计 1,725 张，CUDA）：
+  - 记忆库构建与校准耗时 **310.36 秒**，推理耗时 **90.43 秒**，子进程课程指标耗时 **1,050.31 秒**（`evaluate` wall-clock 24m49s，`ablation` wall-clock 17m37s）。
+  - 评测峰值显存：`max_memory_allocated` **744,107,008 bytes（约 709.6 MiB）**，`max_memory_reserved` **899,678,208 bytes（约 858.0 MiB）**。
+- 15 类等权宏平均（先平均后舍入）：
+  - **Image AUROC = 0.982209（0.9822）**，**Pixel AUROC = 0.980738（0.9807）**。
+  - 对比基准 `simplenet_memory`（Image `0.976336` / Pixel `0.980738`）：Image AUROC 提升 **+0.005872（+0.59 pp）**（10 类提升、4 类持平、`zipper` 下降 `-0.006040`），Pixel AUROC 精确保持 `0.980738`（+0.000000）。
+- 6 项消融子集均值（`carpet`、`bottle`、`screw`，主方法子集均值 Image `0.973737` / Pixel `0.984584`）：
+  - `simplenet_memory_baseline`: Image `0.9647`（`-0.0091`），Pixel `0.9846`（`+0.0000`）；
+  - `consistency_peak_only`: Image `0.9675`（`-0.0062`），Pixel `0.9846`（`+0.0000`）；
+  - `region_topk_only`: Image `0.9723`（`-0.0014`），Pixel `0.9846`（`+0.0000`）；
+  - `uncalibrated_consistent`: Image `0.9711`（`-0.0026`），Pixel `0.9810`（`-0.0036`）；
+  - `consistency_pixel_map`: Image `0.9737`（`+0.0000`），Pixel `0.9815`（`-0.0031`）；
+  - `fused_max_only`: Image `0.9743`（`+0.0005`），Pixel `0.9846`（`+0.0000`）。
+- 汇总产物：`/home/nyans/Desktop/dl-assignment/runs/simplenet_consistent_scoring_reuse/results.md`、`results.csv`、`summary.json`（逐类明细见 `docs/EXPERIMENT_PLAN.md`）。
+- 代码与依赖变更：无（锁定后未改动任何 `.py` 源码、配置文件、`metrics.py` 或依赖）。
+
+---
+
 ## 双分支空间一致性与峰值-区域联合评分实现与离线/正常图验证（2026-12-16，`feat/simplenet-consistent-scoring`）
 
 - 状态：DONE（完成核心实现、双配置、单测/fixture 集成测试、课程评分自检及 `bottle/train/good` 40×40 `K=16` 正常图验证）；正式 `lock --confirm-plan`、15 类 `evaluate`、`ablation` 与 `simplenet_summarize` 均 **`NOT_RUN`**（待学生确认计划后执行；且不覆盖已锁定的 `simplenet_memory` 主结果）。
