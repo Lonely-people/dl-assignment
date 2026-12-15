@@ -15,6 +15,12 @@ CONFIG_LN_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_la
 CONFIG_LN_384_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_layernorm_384.yaml"
 CONFIG_MEM_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_memory.yaml"
 CONFIG_MEM_REUSE_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_memory_reuse.yaml"
+CONFIG_CONSISTENT_PATH = (
+    Path(__file__).resolve().parents[1] / "configs" / "simplenet_consistent_scoring.yaml"
+)
+CONFIG_CONSISTENT_REUSE_PATH = (
+    Path(__file__).resolve().parents[1] / "configs" / "simplenet_consistent_scoring_reuse.yaml"
+)
 
 
 def _raw() -> dict:
@@ -177,3 +183,42 @@ def test_memory_configs_preserve_baseline_training_hash_and_validate_ablations()
     raw_no_mem["ablation"][0]["memory"] = {"decouple_image_score": False}
     with pytest.raises(ConfigError, match="eval.memory"):
         validate_config(raw_no_mem)
+
+
+def test_consistent_scoring_configs_preserve_training_hash_and_validate_rules() -> None:
+    mem_cfg = load_config(str(CONFIG_MEM_PATH))
+    cons_cfg = load_config(str(CONFIG_CONSISTENT_PATH))
+    cons_reuse_cfg = load_config(str(CONFIG_CONSISTENT_REUSE_PATH))
+
+    # 新配置不改变 simplenet_memory 的训练哈希，也不影响旧配置文件本身的消融哈希
+    assert cons_cfg.training_config_sha256 == mem_cfg.training_config_sha256
+    assert cons_reuse_cfg.training_config_sha256 == mem_cfg.training_config_sha256
+    assert "image_score_mode" not in mem_cfg.eval["memory"]
+    assert cons_cfg.eval["memory"]["image_score_mode"] == "consistent_peak_region"
+    assert cons_cfg.eval["memory"]["peak_weight"] == pytest.approx(0.5)
+    assert cons_cfg.eval["memory"]["region_topk_ratio"] == pytest.approx(0.01)
+    assert cons_cfg.eval["memory"]["pixel_fusion"] == "average"
+    assert cons_reuse_cfg.baseline is not None
+    assert cons_reuse_cfg.baseline["experiment_id"] == "simplenet_memory"
+    assert len(cons_cfg.ablations) == 6
+
+    # 互斥配置（consistent_peak_region + decouple_image_score=true）与非法参数必须报错
+    bad_conflict = yaml.safe_load(CONFIG_CONSISTENT_PATH.read_text())
+    bad_conflict["eval"]["memory"]["decouple_image_score"] = True
+    with pytest.raises(ConfigError, match="decouple_image_score=true"):
+        validate_config(bad_conflict)
+
+    bad_peak = yaml.safe_load(CONFIG_CONSISTENT_PATH.read_text())
+    bad_peak["eval"]["memory"]["peak_weight"] = 1.2
+    with pytest.raises(ConfigError, match="peak_weight"):
+        validate_config(bad_peak)
+
+    bad_ratio = yaml.safe_load(CONFIG_CONSISTENT_PATH.read_text())
+    bad_ratio["eval"]["memory"]["region_topk_ratio"] = 0.0
+    with pytest.raises(ConfigError, match="region_topk_ratio"):
+        validate_config(bad_ratio)
+
+    bad_pixel = yaml.safe_load(CONFIG_CONSISTENT_PATH.read_text())
+    bad_pixel["eval"]["memory"]["pixel_fusion"] = "max"
+    with pytest.raises(ConfigError, match="pixel_fusion"):
+        validate_config(bad_pixel)

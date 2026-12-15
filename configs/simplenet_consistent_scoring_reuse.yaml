@@ -1,0 +1,120 @@
+# 双分支空间一致性与峰值-区域联合评分（复用已冻结 simplenet_memory checkpoint 的零训练配置）
+#
+# 当已封存的 simplenet_memory 15 类产物目录可用时（默认在 runs/simplenet_memory 或通过 --baseline-runs-dir 指定），
+# 可直接复用其 checkpoint（校验 training_config_sha256 == 6a0bfdb9... 与 checkpoint_manifest.json），
+# 无需重新训练 40 epochs。推理与消融配置与 configs/simplenet_consistent_scoring.yaml 完全一致。
+
+experiment:
+  name: simplenet_consistent_scoring_reuse
+  seed: 42
+
+data:
+  image_size: [320, 320]
+  train_split: train/good
+  validation: none
+  train_augmentation: none
+  mean: [0.485, 0.456, 0.406]
+  std: [0.229, 0.224, 0.225]
+  interpolation: bilinear
+
+model:
+  backbone: wide_resnet50_2
+  backbone_weights: IMAGENET1K_V1
+  layers: [layer2, layer3]
+  patch_size: 3
+  adapter_dim: 1536
+  adapter_bias: false
+  discriminator_hidden_dim: 1024
+  noise_std: 0.015
+  mix_noise: 1
+
+train:
+  epochs: 40
+  batch_size: 16
+  drop_last: true
+  optimizer: adamw
+  learning_rate: 0.0001
+  discriminator_lr_mult: 2.0
+  weight_decay: 0.00001
+  betas: [0.9, 0.999]
+  scheduler: cosine
+  min_lr: 0.000001
+  th_plus: 0.5
+  th_minus: -0.5
+  amp: true
+  num_workers: 2
+  checkpoint_rule: last_epoch
+  save_every: 10
+
+eval:
+  batch_size: 8
+  amp: false
+  interpolation: bilinear
+  align_corners: false
+  gaussian_sigma: 0.0
+  image_score: max_after_restore
+  save_raw_maps: false
+  memory:
+    enabled: true
+    memory_size: 4096
+    sampling: coreset
+    calibration: quantile
+    calibration_eps: 0.000001
+    exclude_same_source: true
+    fusion_alpha: 0.5
+    decouple_image_score: false
+    image_score_mode: consistent_peak_region
+    peak_weight: 0.5
+    region_topk_ratio: 0.01
+    pixel_fusion: average
+    proj_dim: 128
+    candidate_pool_size: 40960
+
+baseline:
+  experiment_id: simplenet_memory
+  categories: [carpet, grid, leather, tile, wood, bottle, cable, capsule, hazelnut, metal_nut, pill, screw, toothbrush, transistor, zipper]
+
+ablation:
+  - name: simplenet_memory_baseline
+    categories: [bottle, carpet, screw]
+    gaussian_sigma: 0.0
+    reuse_baseline_checkpoint: true
+    memory:
+      decouple_image_score: true
+      image_score_mode: simplenet_max
+
+  - name: fused_max_only
+    categories: [bottle, carpet, screw]
+    gaussian_sigma: 0.0
+    reuse_baseline_checkpoint: true
+    memory:
+      decouple_image_score: false
+      image_score_mode: fused_max
+
+  - name: consistency_peak_only
+    categories: [bottle, carpet, screw]
+    gaussian_sigma: 0.0
+    reuse_baseline_checkpoint: true
+    memory:
+      peak_weight: 1.0
+
+  - name: region_topk_only
+    categories: [bottle, carpet, screw]
+    gaussian_sigma: 0.0
+    reuse_baseline_checkpoint: true
+    memory:
+      peak_weight: 0.0
+
+  - name: uncalibrated_consistent
+    categories: [bottle, carpet, screw]
+    gaussian_sigma: 0.0
+    reuse_baseline_checkpoint: true
+    memory:
+      calibration: none
+
+  - name: consistency_pixel_map
+    categories: [bottle, carpet, screw]
+    gaussian_sigma: 0.0
+    reuse_baseline_checkpoint: true
+    memory:
+      pixel_fusion: consistency

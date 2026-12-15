@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import math
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -26,8 +27,9 @@ from .memory import (
     CalibrationStats,
     MemoryBank,
     build_memory_bank_and_calibration,
+    compute_dual_branch_maps,
     compute_memory_distance,
-    fuse_calibrated_maps,
+    compute_peak_region_scores,
 )
 from .model import BackboneExtractor, SimpleNet, backbone_from_checkpoint, build_simplenet
 
@@ -69,6 +71,15 @@ def build_simplenet_from_checkpoint(
     return model
 
 
+def _resolve_image_score_mode(memory_cfg: Mapping[str, Any]) -> str:
+    mode = str(memory_cfg.get("image_score_mode", "legacy"))
+    if mode == "legacy":
+        return "simplenet_max" if bool(memory_cfg["decouple_image_score"]) else "fused_max"
+    if mode not in ("simplenet_max", "fused_max", "consistent_peak_region"):
+        raise EvaluationError(f"不支持的 image_score_mode：{mode!r}")
+    return mode
+
+
 @torch.inference_mode()
 def predict_category(
     model: SimpleNet,
@@ -94,38 +105,64 @@ def predict_category(
     prediction = CategoryPrediction(category=dataset.category)
     for images, metadata in loader:
         images = images.to(device)
+        batch_image_scores: torch.Tensor | None = None
+        score_mode = "simplenet_max"
         if memory_bank is None:
             patch_scores = model.predict_patch_scores(images)
             upsampled_pixel = upsample_anomaly_map(
                 patch_scores, config.image_size, gaussian_sigma=gaussian_sigma
             )
             upsampled_image = None
+            score_mode = "fused_max"
         else:
             if memory_cfg is None:
                 raise EvaluationError("传入 memory_bank 时必须同时提供 memory_cfg")
             features, patch_s = model.predict_features_and_patch_scores(images)
             patch_m = compute_memory_distance(features, memory_bank.features)
-            patch_fused = fuse_calibrated_maps(
+            average_map, consistency_map = compute_dual_branch_maps(
                 patch_s,
                 patch_m,
                 calibration_stats,
                 calibration=str(memory_cfg["calibration"]),
                 fusion_alpha=float(memory_cfg["fusion_alpha"]),
             )
+            pixel_fusion = str(memory_cfg.get("pixel_fusion", "average"))
+            if pixel_fusion == "consistency":
+                patch_pixel = consistency_map
+            elif pixel_fusion == "average":
+                patch_pixel = average_map
+            else:
+                raise EvaluationError(f"不支持的 pixel_fusion：{pixel_fusion!r}")
             upsampled_pixel = upsample_anomaly_map(
-                patch_fused, config.image_size, gaussian_sigma=gaussian_sigma
+                patch_pixel, config.image_size, gaussian_sigma=gaussian_sigma
             )
-            upsampled_image = (
-                upsample_anomaly_map(patch_s, config.image_size, gaussian_sigma=gaussian_sigma)
-                if bool(memory_cfg["decouple_image_score"])
-                else None
-            )
+            score_mode = _resolve_image_score_mode(memory_cfg)
+            if score_mode == "simplenet_max":
+                upsampled_image = upsample_anomaly_map(
+                    patch_s, config.image_size, gaussian_sigma=gaussian_sigma
+                )
+            elif score_mode == "consistent_peak_region":
+                upsampled_image = None
+                batch_image_scores, _, _, _ = compute_peak_region_scores(
+                    average_map,
+                    consistency_map,
+                    peak_weight=float(memory_cfg.get("peak_weight", 0.5)),
+                    topk=memory_cfg.get("region_topk"),
+                    topk_ratio=float(memory_cfg.get("region_topk_ratio", 0.01)),
+                )
+            else:
+                upsampled_image = None
 
         for index, meta in enumerate(metadata):
             anomaly_map, coupled_score = restore_and_score(
                 upsampled_pixel[index : index + 1], meta.orig_hw
             )
-            if upsampled_image is not None:
+            if score_mode == "consistent_peak_region":
+                assert batch_image_scores is not None
+                score = float(batch_image_scores[index].item())
+                if not math.isfinite(score):
+                    raise EvaluationError(f"{meta.sample_id}: 图像异常分数为 NaN/Inf")
+            elif upsampled_image is not None:
                 _, score = restore_and_score(upsampled_image[index : index + 1], meta.orig_hw)
             else:
                 score = coupled_score

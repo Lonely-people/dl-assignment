@@ -82,6 +82,11 @@ _MEMORY_KEYS = {
     "exclude_same_source",
     "fusion_alpha",
     "decouple_image_score",
+    "image_score_mode",
+    "peak_weight",
+    "region_topk_ratio",
+    "region_topk",
+    "pixel_fusion",
     "proj_dim",
     "candidate_pool_size",
 }
@@ -94,11 +99,18 @@ _MEMORY_DEFAULTS: dict[str, Any] = {
     "exclude_same_source": True,
     "fusion_alpha": 0.5,
     "decouple_image_score": True,
+    "image_score_mode": "legacy",
+    "peak_weight": 0.5,
+    "region_topk_ratio": 0.01,
+    "region_topk": None,
+    "pixel_fusion": "average",
     "proj_dim": 128,
     "candidate_pool_size": 40960,
 }
 _MEMORY_SAMPLING = ("coreset", "random")
 _MEMORY_CALIBRATION = ("quantile", "none")
+_MEMORY_IMAGE_SCORE_MODES = ("legacy", "simplenet_max", "fused_max", "consistent_peak_region")
+_MEMORY_PIXEL_FUSIONS = ("average", "consistency")
 _BASELINE_KEYS = {"experiment_id", "categories"}
 _ABLATION_KEYS = {
     "name",
@@ -332,7 +344,9 @@ def _validate_memory(
     unknown = set(section) - _MEMORY_KEYS
     if unknown:
         raise ConfigError(f"`{where}` 存在未知字段：{sorted(unknown)}")
-    merged = dict(_MEMORY_DEFAULTS if base is None else base)
+    merged = dict(_MEMORY_DEFAULTS)
+    if base is not None:
+        merged.update(base)
     merged.update(section)
 
     if not isinstance(merged["enabled"], bool):
@@ -354,6 +368,39 @@ def _validate_memory(
         raise ConfigError(f"{where}.fusion_alpha 必须在 [0, 1] 内，收到 {fusion_alpha!r}")
     if not isinstance(merged["decouple_image_score"], bool):
         raise ConfigError(f"{where}.decouple_image_score 必须是布尔值。")
+    image_score_mode = _require_choice(
+        merged["image_score_mode"],
+        _MEMORY_IMAGE_SCORE_MODES,
+        f"{where}.image_score_mode",
+    )
+    if image_score_mode == "consistent_peak_region" and merged["decouple_image_score"]:
+        raise ConfigError(
+            f"{where}.image_score_mode='consistent_peak_region' 不能与 decouple_image_score=true 同时启用"
+        )
+    if image_score_mode == "simplenet_max" and not merged["decouple_image_score"]:
+        raise ConfigError(
+            f"{where}.image_score_mode='simplenet_max' 要求 decouple_image_score=true"
+        )
+    if image_score_mode == "fused_max" and merged["decouple_image_score"]:
+        raise ConfigError(
+            f"{where}.image_score_mode='fused_max' 要求 decouple_image_score=false"
+        )
+    peak_weight = _require_number(merged["peak_weight"], f"{where}.peak_weight")
+    if peak_weight > 1.0:
+        raise ConfigError(f"{where}.peak_weight 必须在 [0, 1] 内，收到 {peak_weight!r}")
+    region_topk_ratio = _require_number(
+        merged["region_topk_ratio"], f"{where}.region_topk_ratio", positive=True
+    )
+    if region_topk_ratio > 1.0:
+        raise ConfigError(
+            f"{where}.region_topk_ratio 必须在 (0, 1] 内，收到 {region_topk_ratio!r}"
+        )
+    region_topk = merged["region_topk"]
+    if region_topk is not None and (not _is_int(region_topk) or region_topk <= 0):
+        raise ConfigError(f"{where}.region_topk 必须是正整数或 null，收到 {region_topk!r}")
+    pixel_fusion = _require_choice(
+        merged["pixel_fusion"], _MEMORY_PIXEL_FUSIONS, f"{where}.pixel_fusion"
+    )
     proj_dim = merged["proj_dim"]
     if not _is_int(proj_dim) or proj_dim <= 0:
         raise ConfigError(f"{where}.proj_dim 必须是正整数，收到 {proj_dim!r}")
@@ -362,7 +409,7 @@ def _validate_memory(
         raise ConfigError(
             f"{where}.candidate_pool_size 必须是正整数，收到 {candidate_pool_size!r}"
         )
-    return {
+    validated_memory: dict[str, Any] = {
         "enabled": merged["enabled"],
         "memory_size": int(memory_size),
         "sampling": sampling,
@@ -374,6 +421,27 @@ def _validate_memory(
         "proj_dim": int(proj_dim),
         "candidate_pool_size": int(candidate_pool_size),
     }
+    # 仅在显式配置或启用新评分/像素模式时写入，保持旧版 simplenet_memory 哈希完全不变。
+    has_key = lambda key: key in section or (base is not None and key in base)
+    if has_key("image_score_mode") or image_score_mode != "legacy":
+        validated_memory["image_score_mode"] = image_score_mode
+    if (
+        has_key("peak_weight")
+        or image_score_mode == "consistent_peak_region"
+        or peak_weight != 0.5
+    ):
+        validated_memory["peak_weight"] = float(peak_weight)
+    if (
+        has_key("region_topk_ratio")
+        or image_score_mode == "consistent_peak_region"
+        or region_topk_ratio != 0.01
+    ):
+        validated_memory["region_topk_ratio"] = float(region_topk_ratio)
+    if has_key("region_topk") or region_topk is not None:
+        validated_memory["region_topk"] = int(region_topk) if region_topk is not None else None
+    if has_key("pixel_fusion") or pixel_fusion != "average":
+        validated_memory["pixel_fusion"] = pixel_fusion
+    return validated_memory
 
 
 def _validate_eval(section: dict[str, Any]) -> dict[str, Any]:

@@ -30,6 +30,8 @@ from .model import SimpleNet
 
 _VALID_SAMPLING = ("coreset", "random")
 _VALID_CALIBRATION = ("quantile", "none")
+_VALID_PIXEL_FUSIONS = ("average", "consistency")
+_VALID_IMAGE_SCORE_MODES = ("legacy", "simplenet_max", "fused_max", "consistent_peak_region")
 
 
 @dataclass(frozen=True)
@@ -227,22 +229,18 @@ def calibrate_score_map(
     return (score_map.float() - float(q50)) / denom
 
 
-def fuse_calibrated_maps(
+def calibrate_dual_branch_maps(
     a_s: torch.Tensor,
     a_m: torch.Tensor,
     stats: CalibrationStats | None,
     *,
     calibration: str = "quantile",
-    fusion_alpha: float = 0.5,
-) -> torch.Tensor:
-    """按配置校准并融合 SimpleNet 分支 ``a_s`` 与 Memory 分支 ``a_m``。"""
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """分别校准 SimpleNet 分支 ``a_s`` 与 Memory 分支 ``a_m``，返回 ``(S, M)``。"""
     if a_s.shape != a_m.shape:
         raise ValueError(f"a_s 形状 {tuple(a_s.shape)} != a_m 形状 {tuple(a_m.shape)}")
     if calibration not in _VALID_CALIBRATION:
         raise ValueError(f"calibration 必须是 {list(_VALID_CALIBRATION)} 之一，收到 {calibration!r}")
-    if not 0.0 <= float(fusion_alpha) <= 1.0 or not math.isfinite(fusion_alpha):
-        raise ValueError(f"fusion_alpha 必须在 [0, 1] 内，收到 {fusion_alpha!r}")
-
     if calibration == "quantile":
         if stats is None:
             raise ValueError("calibration='quantile' 时必须提供 CalibrationStats")
@@ -251,9 +249,104 @@ def fuse_calibrated_maps(
     else:
         cal_s = a_s.float()
         cal_m = a_m.float()
+    return cal_s, cal_m
 
+
+def compute_dual_branch_maps(
+    a_s: torch.Tensor,
+    a_m: torch.Tensor,
+    stats: CalibrationStats | None,
+    *,
+    calibration: str = "quantile",
+    fusion_alpha: float = 0.5,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """计算校准后的平均响应图 ``F(p)`` 与空间一致性响应图 ``C(p)=min(S(p), M(p))``。"""
+    if not 0.0 <= float(fusion_alpha) <= 1.0 or not math.isfinite(fusion_alpha):
+        raise ValueError(f"fusion_alpha 必须在 [0, 1] 内，收到 {fusion_alpha!r}")
+    cal_s, cal_m = calibrate_dual_branch_maps(a_s, a_m, stats, calibration=calibration)
     alpha = float(fusion_alpha)
-    return alpha * cal_s + (1.0 - alpha) * cal_m
+    average_map = alpha * cal_s + (1.0 - alpha) * cal_m
+    consistency_map = torch.minimum(cal_s, cal_m)
+    return average_map, consistency_map
+
+
+def fuse_calibrated_maps(
+    a_s: torch.Tensor,
+    a_m: torch.Tensor,
+    stats: CalibrationStats | None,
+    *,
+    calibration: str = "quantile",
+    fusion_alpha: float = 0.5,
+) -> torch.Tensor:
+    """按配置校准并融合 SimpleNet 分支 ``a_s`` 与 Memory 分支 ``a_m``（返回 ``F(p)``）。"""
+    average_map, _ = compute_dual_branch_maps(
+        a_s, a_m, stats, calibration=calibration, fusion_alpha=fusion_alpha
+    )
+    return average_map
+
+
+def resolve_region_topk(
+    n_patches: int,
+    *,
+    topk: int | None = None,
+    topk_ratio: float = 0.01,
+) -> int:
+    """确定 Top-K 区域均值所取的 patch 数量（例如 40×40 的 1% 为 K=16）。"""
+    if isinstance(n_patches, bool) or not isinstance(n_patches, int) or n_patches <= 0:
+        raise ValueError(f"n_patches 必须是正整数，收到 {n_patches!r}")
+    if topk is not None:
+        if isinstance(topk, bool) or not isinstance(topk, int) or topk <= 0:
+            raise ValueError(f"topk 必须是正整数，收到 {topk!r}")
+        return min(int(topk), n_patches)
+    ratio = float(topk_ratio)
+    if not 0.0 < ratio <= 1.0 or not math.isfinite(ratio):
+        raise ValueError(f"topk_ratio 必须在 (0, 1] 内，收到 {topk_ratio!r}")
+    return max(1, min(n_patches, int(round(n_patches * ratio))))
+
+
+def compute_peak_region_scores(
+    average_map: torch.Tensor,
+    consistency_map: torch.Tensor,
+    *,
+    peak_weight: float = 0.5,
+    topk: int | None = None,
+    topk_ratio: float = 0.01,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, int]:
+    """计算峰值与 Top-K 区域联合图像异常分数。
+
+    定义：
+    - ``s_peak = max_p C(p)``（局部峰值，保留微小缺陷信号并抑制单分支尖峰）
+    - ``s_region = mean_{p in TopK(F)} F(p)``（Top-K 区域均值，衡量多 patch 异常响应）
+    - ``s_image = peak_weight * s_peak + (1 - peak_weight) * s_region``
+
+    返回 ``(s_image, s_peak, s_region, resolved_k)``。
+    """
+    if average_map.ndim != 4 or average_map.shape[1] != 1:
+        raise ValueError(
+            f"average_map 必须是 [B, 1, H, W]，收到 {tuple(average_map.shape)}"
+        )
+    if consistency_map.shape != average_map.shape:
+        raise ValueError(
+            f"consistency_map 形状 {tuple(consistency_map.shape)} != average_map 形状 {tuple(average_map.shape)}"
+        )
+    if not torch.isfinite(average_map).all():
+        raise ValueError("average_map 含 NaN/Inf")
+    if not torch.isfinite(consistency_map).all():
+        raise ValueError("consistency_map 含 NaN/Inf")
+    weight = float(peak_weight)
+    if not 0.0 <= weight <= 1.0 or not math.isfinite(weight):
+        raise ValueError(f"peak_weight 必须在 [0, 1] 内，收到 {peak_weight!r}")
+
+    batch, _, height, width = average_map.shape
+    n_patches = height * width
+    k = resolve_region_topk(n_patches, topk=topk, topk_ratio=topk_ratio)
+    flat_f = average_map.float().reshape(batch, n_patches)
+    flat_c = consistency_map.float().reshape(batch, n_patches)
+
+    s_peak = flat_c.max(dim=-1).values
+    s_region = torch.topk(flat_f, k=k, dim=-1).values.mean(dim=-1)
+    s_image = weight * s_peak + (1.0 - weight) * s_region
+    return s_image, s_peak, s_region, k
 
 
 @torch.inference_mode()

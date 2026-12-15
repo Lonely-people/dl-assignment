@@ -22,9 +22,12 @@ from simplenet.memory import (
     CalibrationStats,
     build_memory_bank_and_calibration,
     calibrate_score_map,
+    compute_dual_branch_maps,
     compute_memory_distance,
+    compute_peak_region_scores,
     fuse_calibrated_maps,
     greedy_coreset_sample,
+    resolve_region_topk,
     uniform_random_sample,
 )
 from simplenet.model import BackboneExtractor, build_simplenet
@@ -418,3 +421,182 @@ def test_baseline_reuse_pipeline_and_summary(
     assert summary["ablation_groups"][0]["ablation"] == "coupled_fusion"
     assert summary["ablation_groups"][0]["pixel_delta"] == pytest.approx(0.0, abs=1e-9)
     assert "消融子集均值" in (mem_exp / "results.md").read_text()
+
+
+def test_dual_branch_consistency_and_peak_region_scoring_math() -> None:
+    # 1. 验证研究设计给出的人工构造三类场景：
+    #    (10, 0) -> F=5, C=0
+    #    (6, 6)  -> F=6, C=6
+    #    (8, 4)  -> F=6, C=4
+    s_map = torch.tensor([[[[10.0, 6.0], [8.0, 0.0]]]])
+    m_map = torch.tensor([[[[0.0, 6.0], [4.0, 0.0]]]])
+    avg_map, cons_map = compute_dual_branch_maps(
+        s_map, m_map, None, calibration="none", fusion_alpha=0.5
+    )
+    assert torch.allclose(avg_map, torch.tensor([[[[5.0, 6.0], [6.0, 0.0]]]]))
+    assert torch.allclose(cons_map, torch.tensor([[[[0.0, 6.0], [4.0, 0.0]]]]))
+
+    # 2. 验证 40x40 网格最高 1% 对应 K=16，以及 s_peak / s_region / s_image 精确值
+    assert resolve_region_topk(40 * 40, topk_ratio=0.01) == 16
+    assert resolve_region_topk(4 * 4, topk_ratio=0.01) == 1
+    assert resolve_region_topk(4 * 4, topk=64) == 16
+
+    grid_s = torch.zeros((2, 1, 40, 40), dtype=torch.float32)
+    grid_m = torch.zeros((2, 1, 40, 40), dtype=torch.float32)
+    # 样本 0：单分支尖峰 (S=10, M=0) 在位置 (0,0)，另有一处较小但双分支一致响应 (S=4, M=4)
+    grid_s[0, 0, 0, 0] = 10.0
+    grid_s[0, 0, 1, 1] = 4.0
+    grid_m[0, 0, 1, 1] = 4.0
+    # 样本 1：16 个位置构成双分支共同异常区域 (S=6, M=6)
+    grid_s[1, 0, 10:14, 10:14] = 6.0
+    grid_m[1, 0, 10:14, 10:14] = 6.0
+
+    f_grid, c_grid = compute_dual_branch_maps(
+        grid_s, grid_m, None, calibration="none", fusion_alpha=0.5
+    )
+    s_img, s_peak, s_region, k = compute_peak_region_scores(
+        f_grid, c_grid, peak_weight=0.5, topk_ratio=0.01
+    )
+    assert k == 16
+    # 样本 0：C max=4.0（抑制了单分支尖峰 10），F Top16 = [5.0, 4.0, 0*14] -> mean = 9/16 = 0.5625
+    assert s_peak[0].item() == pytest.approx(4.0, abs=1e-6)
+    assert s_region[0].item() == pytest.approx(9.0 / 16.0, abs=1e-6)
+    assert s_img[0].item() == pytest.approx(0.5 * 4.0 + 0.5 * (9.0 / 16.0), abs=1e-6)
+    # 样本 1：16 个位置全为 6 -> s_peak=6.0, s_region=6.0, s_image=6.0，远高于样本 0
+    assert s_peak[1].item() == pytest.approx(6.0, abs=1e-6)
+    assert s_region[1].item() == pytest.approx(6.0, abs=1e-6)
+    assert s_img[1].item() == pytest.approx(6.0, abs=1e-6)
+    assert s_img[1].item() > s_img[0].item()
+
+    # 3. 验证单峰权重的两个端点：peak_weight=1.0 与 peak_weight=0.0
+    only_peak, _, _, _ = compute_peak_region_scores(f_grid, c_grid, peak_weight=1.0, topk=16)
+    only_region, _, _, _ = compute_peak_region_scores(f_grid, c_grid, peak_weight=0.0, topk=16)
+    assert torch.allclose(only_peak, s_peak, atol=1e-6)
+    assert torch.allclose(only_region, s_region, atol=1e-6)
+
+
+def test_consistent_peak_region_evaluate_and_reuse_pipeline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import simplenet.evaluator as evaluator
+    import simplenet.trainer as trainer
+
+    root = _build_synthetic_root(tmp_path, n_train=4)
+    runs = tmp_path / "runs"
+    base_runs = tmp_path / "base_runs"
+
+    # 复用基线 simplenet_memory 的 checkpoint 路径结构
+    repo = Path(__file__).parents[1]
+    base_raw = yaml.safe_load((repo / "configs" / "simplenet_memory.yaml").read_text())
+    base_raw["data"]["image_size"] = [32, 32]
+    base_raw["model"].update({"backbone": "resnet18", "adapter_dim": None, "discriminator_hidden_dim": 64})
+    base_raw["train"].update({"epochs": 1, "batch_size": 2, "num_workers": 0, "amp": False})
+    base_raw["eval"]["batch_size"] = 2
+    base_raw["eval"]["memory"].update({"memory_size": 16, "proj_dim": 16, "candidate_pool_size": 64})
+    base_cfg_path = tmp_path / "mem_base.yaml"
+    base_cfg_path.write_text(yaml.safe_dump(base_raw))
+    base_cfg = load_config(str(base_cfg_path))
+
+    fixed_bb = BackboneExtractor.random_for_test("resnet18")
+    monkeypatch.setattr(
+        trainer,
+        "build_model_from_config",
+        lambda c: build_simplenet(
+            backbone_name=c.model["backbone"],
+            layers=c.model["layers"],
+            patch_size=c.model["patch_size"],
+            adapter_dim=c.model["adapter_dim"],
+            adapter_bias=c.model["adapter_bias"],
+            discriminator_hidden_dim=c.model["discriminator_hidden_dim"],
+            noise_std=c.model["noise_std"],
+            mix_noise=c.model["mix_noise"],
+            backbone=fixed_bb,
+        ),
+    )
+    base_exp = base_runs / "simplenet_memory"
+    train_category(base_cfg, root, "bottle", base_exp / "bottle", device="cpu")
+    ckpt = base_exp / "bottle" / "checkpoints" / "last.pt"
+    payload = torch.load(ckpt, weights_only=False)
+    payload["backbone"]["source"] = "torchvision/resnet18/ResNet18_Weights.IMAGENET1K_V1"
+    torch.save(payload, ckpt)
+    write_lock(base_cfg, repo, base_exp)
+    seal_checkpoints(base_exp, ["bottle"], config=base_cfg, repo_root=repo)
+
+    cons_raw = yaml.safe_load((repo / "configs" / "simplenet_consistent_scoring_reuse.yaml").read_text())
+    cons_raw["data"]["image_size"] = [32, 32]
+    cons_raw["model"].update({"backbone": "resnet18", "adapter_dim": None, "discriminator_hidden_dim": 64})
+    cons_raw["train"].update({"epochs": 1, "batch_size": 2, "num_workers": 0, "amp": False})
+    cons_raw["eval"]["batch_size"] = 2
+    cons_raw["eval"]["save_raw_maps"] = True
+    cons_raw["eval"]["memory"].update(
+        {"memory_size": 16, "proj_dim": 16, "candidate_pool_size": 64, "region_topk": 4}
+    )
+    cons_raw["baseline"]["categories"] = ["bottle"]
+    cons_raw["ablation"] = [
+        {
+            "name": "consistency_peak_only",
+            "categories": ["bottle"],
+            "gaussian_sigma": 0.0,
+            "reuse_baseline_checkpoint": True,
+            "memory": {"peak_weight": 1.0},
+        },
+        {
+            "name": "consistency_pixel_map",
+            "categories": ["bottle"],
+            "gaussian_sigma": 0.0,
+            "reuse_baseline_checkpoint": True,
+            "memory": {"pixel_fusion": "consistency"},
+        },
+    ]
+    cons_cfg_path = tmp_path / "cons_reuse.yaml"
+    cons_cfg_path.write_text(yaml.safe_dump(cons_raw))
+
+    original_eval = evaluator.evaluate_category
+
+    def _patched_eval(*args, **kwargs):
+        kwargs.setdefault("backbone", fixed_bb)
+        return original_eval(*args, **kwargs)
+
+    monkeypatch.setattr(evaluator, "evaluate_category", _patched_eval)
+
+    assert run_all_main([
+        "--stage", "plan", "--config", str(cons_cfg_path), "--data-root", str(root),
+        "--experiment-id", "simplenet_consistent_scoring_reuse", "--runs-dir", str(runs),
+    ]) == 0
+    assert run_all_main([
+        "--stage", "lock", "--config", str(cons_cfg_path), "--data-root", str(root),
+        "--experiment-id", "simplenet_consistent_scoring_reuse", "--runs-dir", str(runs), "--confirm-plan",
+    ]) == 0
+    assert run_all_main([
+        "--stage", "evaluate", "--config", str(cons_cfg_path), "--data-root", str(root),
+        "--experiment-id", "simplenet_consistent_scoring_reuse", "--runs-dir", str(runs),
+        "--baseline-runs-dir", str(base_runs), "--device", "cpu",
+    ]) == 0
+    assert run_all_main([
+        "--stage", "ablation", "--config", str(cons_cfg_path), "--data-root", str(root),
+        "--experiment-id", "simplenet_consistent_scoring_reuse", "--runs-dir", str(runs),
+        "--baseline-runs-dir", str(base_runs), "--device", "cpu",
+    ]) == 0
+    assert summarize_main([
+        "--experiment-id", "simplenet_consistent_scoring_reuse", "--runs-dir", str(runs),
+    ]) == 0
+
+    cons_exp = runs / "simplenet_consistent_scoring_reuse"
+    metrics_json = json.loads((cons_exp / "bottle" / "metrics.json").read_text())
+    assert metrics_json["memory"]["image_score_mode"] == "consistent_peak_region"
+    assert metrics_json["memory"]["peak_weight"] == pytest.approx(0.5)
+    assert metrics_json["memory"]["region_topk"] == 4
+
+    summary = json.loads((cons_exp / "summary.json").read_text())
+    assert summary["lock_check_error"] is None
+    assert {g["ablation"] for g in summary["ablation_groups"]} == {
+        "consistency_peak_only",
+        "consistency_pixel_map",
+    }
+
+    # 校验 pixel_fusion='consistency' 产出的像素图 <= pixel_fusion='average' 的像素图（min <= mean）
+    avg_map = np.load(cons_exp / "bottle" / "maps" / "test" / "broken_large" / "000.npy")
+    cons_map = np.load(
+        cons_exp / "ablations" / "consistency_pixel_map" / "bottle" / "maps" / "test" / "broken_large" / "000.npy"
+    )
+    assert np.all(cons_map <= avg_map + 1e-6)
