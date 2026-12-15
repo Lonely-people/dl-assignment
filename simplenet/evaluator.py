@@ -53,6 +53,7 @@ def build_simplenet_from_checkpoint(
         discriminator_norm=model_cfg.get("discriminator_norm", "batchnorm"),
         noise_std=model_cfg["noise_std"],
         mix_noise=model_cfg["mix_noise"],
+        csm_enabled=config.csm_lambda > 0.0,
         backbone=extractor,
     )
     model.adapter.load_state_dict(checkpoint["adapter_state_dict"])
@@ -196,6 +197,7 @@ def evaluate_category(
         "backbone": config.model["backbone"],
         "layers": list(config.layers),
         "noise_std": config.model["noise_std"],
+        **({"csm_lambda": config.csm_lambda} if config.csm_lambda > 0.0 else {}),
         "gaussian_sigma": use_sigma,
         "inference_seconds": inference_seconds,
         "metrics_seconds": metrics_seconds,

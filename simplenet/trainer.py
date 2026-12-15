@@ -70,6 +70,7 @@ def build_model_from_config(config: Config) -> SimpleNet:
         discriminator_norm=model_cfg.get("discriminator_norm", "batchnorm"),
         noise_std=model_cfg["noise_std"],
         mix_noise=model_cfg["mix_noise"],
+        csm_enabled=config.csm_lambda > 0.0,
     )
 
 
@@ -165,6 +166,12 @@ def train_category(
     dropped = n_train % batch_size if drop_last else 0
     th_plus = float(config.train["th_plus"])
     th_minus = float(config.train["th_minus"])
+    csm_lambda = config.csm_lambda
+    use_csm = csm_lambda > 0.0
+    if use_csm and (n_train < 2 or (not drop_last and n_train % batch_size == 1)):
+        raise TrainingError(
+            f"跨尺度错配需要每个 batch 至少 2 个样本（n_train={n_train}, batch_size={batch_size}, drop_last={drop_last}）"
+        )
 
     start_epoch = 0
     resume_payload: dict[str, Any] | None = None
@@ -240,6 +247,7 @@ def train_category(
         "total_loss",
         "true_loss",
         "fake_loss",
+        *(["cross_loss"] if use_csm else []),
         "adapter_lr",
         "discriminator_lr",
         "steps",
@@ -259,6 +267,7 @@ def train_category(
         epoch_loss_sum = 0.0
         epoch_true_sum = 0.0
         epoch_fake_sum = 0.0
+        epoch_cross_sum = 0.0
         epoch_samples = 0
         epoch_steps = 0
         epoch_updates = 0
@@ -268,9 +277,18 @@ def train_category(
             model.backbone.eval()
             optimizer.zero_grad(set_to_none=True)
             with torch.autocast(device_type=torch_device.type, enabled=use_amp):
-                true_logits, fake_logits = model.forward_train(images)
+                if use_csm:
+                    true_logits, fake_logits, cross_logits = model.forward_train_csm(images)
+                else:
+                    true_logits, fake_logits = model.forward_train(images)
+                    cross_logits = None
             loss, parts = simplenet_loss(
-                true_logits, fake_logits, th_plus=th_plus, th_minus=th_minus
+                true_logits,
+                fake_logits,
+                cross_logits=cross_logits,
+                csm_lambda=csm_lambda,
+                th_plus=th_plus,
+                th_minus=th_minus,
             )
             if not torch.isfinite(loss):
                 raise TrainingError(f"epoch {epoch} 出现非有限损失 {loss.item()!r}，停止训练")
@@ -296,6 +314,8 @@ def train_category(
             epoch_loss_sum += float(loss.detach()) * batch_samples
             epoch_true_sum += float(parts["true_loss"].detach()) * batch_samples
             epoch_fake_sum += float(parts["fake_loss"].detach()) * batch_samples
+            if use_csm:
+                epoch_cross_sum += float(parts["cross_loss"].detach()) * batch_samples
             epoch_samples += batch_samples
             epoch_steps += 1
             total_steps += 1
@@ -308,6 +328,7 @@ def train_category(
         epoch_loss = epoch_loss_sum / epoch_samples
         epoch_true = epoch_true_sum / epoch_samples
         epoch_fake = epoch_fake_sum / epoch_samples
+        epoch_cross = epoch_cross_sum / epoch_samples
         scheduler.step()
         adapter_lr = float(optimizer.param_groups[0]["lr"])
         disc_lr = float(optimizer.param_groups[1]["lr"])
@@ -319,6 +340,7 @@ def train_category(
             "total_loss": epoch_loss,
             "true_loss": epoch_true,
             "fake_loss": epoch_fake,
+            **({"cross_loss": epoch_cross} if use_csm else {}),
             "adapter_lr": adapter_lr,
             "discriminator_lr": disc_lr,
             "steps": epoch_steps,
@@ -332,9 +354,14 @@ def train_category(
                 writer.writeheader()
                 write_header = False
             writer.writerow(row)
+        loss_detail = (
+            f"true={epoch_true:.4f}, fake={epoch_fake:.4f}, cross={epoch_cross:.4f}"
+            if use_csm
+            else f"true={epoch_true:.4f}, fake={epoch_fake:.4f}"
+        )
         print(
             f"[{category}] epoch {epoch + 1}/{total_epochs} loss={epoch_loss:.6f} "
-            f"(true={epoch_true:.4f}, fake={epoch_fake:.4f}) lr={adapter_lr:.2e} "
+            f"({loss_detail}) lr={adapter_lr:.2e} "
             f"updates={epoch_updates} {seconds:.1f}s",
             flush=True,
         )
@@ -378,7 +405,11 @@ def train_category(
             _save_checkpoint(checkpoint_dir / f"epoch_{epochs_completed:03d}.pt", payload)
 
     final_losses = (
-        {"true_loss": history[-1]["true_loss"], "fake_loss": history[-1]["fake_loss"]}
+        {
+            "true_loss": history[-1]["true_loss"],
+            "fake_loss": history[-1]["fake_loss"],
+            **({"cross_loss": history[-1]["cross_loss"]} if use_csm else {}),
+        }
         if history
         else {}
     )
@@ -402,6 +433,7 @@ def train_category(
         "backbone": model.backbone.backbone_name,
         "backbone_source": model.backbone.source,
         "noise_std": config.model["noise_std"],
+        "csm_lambda": csm_lambda,
         "training_config_sha256": config.training_config_sha256,
         "smoke_only": smoke,
         "elapsed_seconds": timer.totals.get("epoch", 0.0),

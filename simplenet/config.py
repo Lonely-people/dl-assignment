@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Mapping
@@ -57,11 +58,13 @@ _TRAIN_KEYS = {
     "min_lr",
     "th_plus",
     "th_minus",
+    "csm_lambda",
     "amp",
     "num_workers",
     "checkpoint_rule",
     "save_every",
 }
+_OPTIONAL_TRAIN_KEYS = {"csm_lambda"}
 _EVAL_KEYS = {
     "batch_size",
     "amp",
@@ -90,7 +93,11 @@ def _is_int(value: Any) -> bool:
 
 
 def _is_number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
 
 
 def _require_section(
@@ -271,7 +278,11 @@ def _validate_train(section: dict[str, Any]) -> dict[str, Any]:
         raise ConfigError("train.th_plus 与 train.th_minus 必须是数字")
     if float(th_plus) <= float(th_minus):
         raise ConfigError(f"train.th_plus ({th_plus}) 必须大于 train.th_minus ({th_minus})")
-    return {
+    raw_csm_lambda = section.get("csm_lambda", 0.0)
+    if not _is_number(raw_csm_lambda) or not 0.0 <= float(raw_csm_lambda) <= 1.0:
+        raise ConfigError(f"train.csm_lambda 必须是 [0, 1] 内的有限数字，收到 {raw_csm_lambda!r}")
+    csm_lambda = float(raw_csm_lambda)
+    validated: dict[str, Any] = {
         "epochs": epochs,
         "batch_size": batch_size,
         "drop_last": section["drop_last"],
@@ -289,6 +300,10 @@ def _validate_train(section: dict[str, Any]) -> dict[str, Any]:
         "checkpoint_rule": section["checkpoint_rule"],
         "save_every": save_every,
     }
+    # 仅启用跨尺度错配时写入哈希，确保原有 simplenet_base 的 training_config_sha256 不变。
+    if csm_lambda > 0.0:
+        validated["csm_lambda"] = csm_lambda
+    return validated
 
 
 def _validate_eval(section: dict[str, Any]) -> dict[str, Any]:
@@ -419,6 +434,10 @@ class Config:
     def discriminator_norm(self) -> str:
         return str(self.model.get("discriminator_norm", "batchnorm"))
 
+    @property
+    def csm_lambda(self) -> float:
+        return float(self.train.get("csm_lambda", 0.0))
+
     def ablation(self, name: str) -> dict[str, Any]:
         for entry in self.ablations:
             if entry["name"] == name:
@@ -475,7 +494,16 @@ def validate_config(raw: Mapping[str, Any]) -> Config:
     experiment = _validate_experiment(_require_section(raw, "experiment", _EXPERIMENT_KEYS))
     data = _validate_data(_require_section(raw, "data", _DATA_KEYS))
     model = _validate_model(_require_section(raw, "model", _MODEL_KEYS, optional=_OPTIONAL_MODEL_KEYS))
-    train = _validate_train(_require_section(raw, "train", _TRAIN_KEYS))
+    train = _validate_train(_require_section(raw, "train", _TRAIN_KEYS, optional=_OPTIONAL_TRAIN_KEYS))
+    if train.get("csm_lambda", 0.0) > 0.0:
+        if len(model["layers"]) != 2:
+            raise ConfigError(
+                f"启用跨尺度错配 (train.csm_lambda > 0) 时，model.layers 必须恰好包含 2 个尺度层，收到 {model['layers']!r}"
+            )
+        if train["batch_size"] < 2:
+            raise ConfigError(
+                f"启用跨尺度错配 (train.csm_lambda > 0) 时，train.batch_size 必须 >= 2，收到 {train['batch_size']!r}"
+            )
     eval_section = _validate_eval(_require_section(raw, "eval", _EVAL_KEYS))
     ablations = _validate_ablations(raw.get("ablation"))
     training_hash = _sha256(

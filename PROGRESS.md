@@ -1,3 +1,18 @@
+## CSM-SimpleNet（跨尺度错配伪异常）实现与冒烟验证（2026-12-15，`feat/simplenet-csm`）
+
+- 状态：DONE（仅完成代码实现、配置、离线单测与 `bottle/train/good` 1-epoch CUDA 冒烟）；正式 15 类计划锁定、训练与评测 `NOT_RUN`（需先经学生确认且不得覆盖已锁定的 `simplenet_base`）。
+- 基准分支：从 `feat/simplenet`（`d810053`，`simplenet_base` 基准）新建分支 `feat/simplenet-csm`。
+- 修改与新增：
+  - `simplenet/config.py` & `configs/simplenet_csm.yaml`：新增可选训练字段 `train.csm_lambda`（范围 `[0, 1]`，默认 `0.0`，`configs/simplenet_csm.yaml` 设为 `0.25`），启用时校验 `len(model.layers) == 2` 与 `train.batch_size >= 2`；`csm_lambda=0.0` 时不写入训练配置哈希，完全保持原有 `simplenet_base` 的 `training_config_sha256`。
+  - `simplenet/model.py` & `simplenet/__init__.py`：新增 `sample_derangement`（批内无不动点随机错排双射 $\pi(i) \neq i$）、`PatchAggregator.forward_aligned` 与 `SimpleNet.forward_train_csm`，在单次冻结骨干前向与单次池化/插值后构造跨尺度错配特征 $z_i^{cross} = G([F_i^2, U(F_{\pi(i)}^3)])$ 并与正常/高斯分支一同送入判别器；推理路径 `predict_patch_scores` 保持完全不变，不新增可训练参数。
+  - `simplenet/losses.py`：扩展 `simplenet_loss` 支持 `cross_logits` 与 `csm_lambda`，按 $\mathcal L = \mathcal L_{normal} + (1 - \lambda)\mathcal L_{noise} + \lambda \mathcal L_{cross}$ 在 FP32 下计算。
+  - `simplenet/trainer.py` & `simplenet/evaluator.py`：训练器按 `csm_lambda > 0` 切换 `forward_train_csm`，记录 `cross_loss` 到 `train.csv` / `train_summary.json`，并在 `metrics.json` 透传 `csm_lambda`。
+  - `tests/test_simplenet_*.py`：新增配置校验与哈希保持、损失数学、错排与前向数学等价性/梯度流、端到端训练恢复与评测单元测试。
+- 命令与验证（真实运行，exit 0）：
+  - `uv run --locked --no-sync python -m pytest tests/` → **221 passed in 32.25s**。
+  - `uv run --locked --no-sync python -u -m scripts.simplenet_train --config configs/simplenet_csm.yaml --data-root dataset1 --category bottle --experiment-id simplenet_csm_smoke_bottle --smoke --device cuda`
+    - 1 epoch（`n_train=209`，`batch_size=16`，`drop_last=true`，`steps=13`，`updates=13`，`skipped_steps=0`，耗时 `3.02s`），`loss=1.258653`（`true=0.4818, fake=0.7816, cross=0.7626`），可训练参数 `3,936,256`（与基线一致），训练峰值显存 `max_memory_allocated=1,377,547,264` bytes（约 `1.28 GiB`）。仅使用 `bottle/train/good`，未读取测试集或缺陷标注。
+
 ## SimpleNet 384×384 分辨率对照完整实验（2026-12-07，`feat/simplenet`）
 
 - 状态：DONE（`simplenet_res384` 独立实验的计划锁定、15 类正式训练、checkpoint 清单冻结、15 类子进程课程指标评测、`gaussian_smoothing` 推理消融及汇总均已完成，`lock_check_error: null`）。本实验仅作输入分辨率对照，不覆盖已锁定的 `simplenet_base`（320×320）主结果。

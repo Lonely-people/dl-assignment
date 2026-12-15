@@ -11,6 +11,7 @@ from .model import (
     SimpleNet,
     build_simplenet,
     count_trainable_parameters,
+    sample_derangement,
 )
 
 __all__ = [
@@ -27,5 +28,6 @@ __all__ = [
     "count_trainable_parameters",
     "dump_resolved",
     "load_config",
+    "sample_derangement",
     "validate_config",
 ]

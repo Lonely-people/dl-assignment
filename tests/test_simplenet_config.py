@@ -13,6 +13,7 @@ CONFIG_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet.yaml"
 CONFIG_384_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_384.yaml"
 CONFIG_LN_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_layernorm.yaml"
 CONFIG_LN_384_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_layernorm_384.yaml"
+CONFIG_CSM_PATH = Path(__file__).resolve().parents[1] / "configs" / "simplenet_csm.yaml"
 
 
 def _raw() -> dict:
@@ -139,3 +140,35 @@ def test_layernorm_configs_are_valid_and_distinct() -> None:
     assert ln_384_cfg.image_size == (384, 384)
     assert ln_384_cfg.training_config_sha256 == res384_cfg.training_config_sha256
     assert ln_cfg.training_config_sha256 != ln_384_cfg.training_config_sha256
+
+
+def test_csm_config_is_valid_and_preserves_base_hash() -> None:
+    base_cfg = load_config(str(CONFIG_PATH))
+    csm_cfg = load_config(str(CONFIG_CSM_PATH))
+    assert csm_cfg.name == "simplenet_csm"
+    assert csm_cfg.csm_lambda == pytest.approx(0.25)
+    assert csm_cfg.training_config_sha256 != base_cfg.training_config_sha256
+
+    zero_csm_cfg = load_config(str(CONFIG_CSM_PATH), ["train.csm_lambda=0.0", "experiment.name=simplenet_base"])
+    assert zero_csm_cfg.csm_lambda == pytest.approx(0.0)
+    assert zero_csm_cfg.training_config_sha256 == base_cfg.training_config_sha256
+
+
+def test_csm_config_rejects_invalid_lambda_layers_or_batch_size() -> None:
+    for bad in (-0.1, 1.1, True, ".nan"):
+        raw = _raw()
+        raw["train"]["csm_lambda"] = float("nan") if bad == ".nan" else bad
+        with pytest.raises(ConfigError, match="csm_lambda"):
+            validate_config(raw)
+
+    raw = _raw()
+    raw["train"]["csm_lambda"] = 0.25
+    raw["model"]["layers"] = ["layer1", "layer2", "layer3"]
+    with pytest.raises(ConfigError, match="2 个尺度层"):
+        validate_config(raw)
+
+    raw = _raw()
+    raw["train"]["csm_lambda"] = 0.25
+    raw["train"]["batch_size"] = 1
+    with pytest.raises(ConfigError, match="batch_size"):
+        validate_config(raw)

@@ -43,6 +43,30 @@ def test_simplenet_loss_computes_in_fp32_and_validates_inputs() -> None:
         simplenet_loss(torch.zeros(2, 2), torch.zeros(2, 2))
 
 
+def test_simplenet_loss_csm_math_and_validation() -> None:
+    # true=[0.25, 0.75] -> mean([0.25, 0.0]) = 0.125
+    # fake=[0.125, -0.75] -> mean([0.625, 0.0]) = 0.3125
+    # cross=[0.25, -0.625] -> mean([0.75, 0.0]) = 0.375
+    # total = 0.125 + 0.75 * 0.3125 + 0.25 * 0.375 = 0.453125
+    t = torch.tensor([[0.25], [0.75]], dtype=torch.float16)
+    f = torch.tensor([[0.125], [-0.75]], dtype=torch.float16)
+    c = torch.tensor([[0.25], [-0.625]], dtype=torch.float16)
+    total, parts = simplenet_loss(t, f, cross_logits=c, csm_lambda=0.25, th_plus=0.5, th_minus=-0.5)
+    assert total.dtype == torch.float32
+    assert parts["cross_loss"].dtype == torch.float32
+    assert parts["true_loss"].item() == pytest.approx(0.125)
+    assert parts["fake_loss"].item() == pytest.approx(0.3125)
+    assert parts["cross_loss"].item() == pytest.approx(0.375)
+    assert total.item() == pytest.approx(0.453125)
+
+    with pytest.raises(ValueError, match="cross_logits"):
+        simplenet_loss(t, f, csm_lambda=0.25)
+    with pytest.raises(ValueError, match="csm_lambda"):
+        simplenet_loss(t, f, cross_logits=c, csm_lambda=1.5)
+    with pytest.raises(ValueError, match="cross_logits"):
+        simplenet_loss(t, f, cross_logits=torch.zeros(3, 1), csm_lambda=0.25)
+
+
 def test_upsample_uses_align_corners_false_and_optional_blur() -> None:
     patch = torch.randn(1, 1, 8, 8, generator=torch.Generator().manual_seed(11))
     ref_false = F.interpolate(patch, size=(32, 32), mode="bilinear", align_corners=False)

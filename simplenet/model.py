@@ -157,8 +157,9 @@ class PatchAggregator(nn.Module):
         self.layers = layer_tuple
         self.patch_size = int(patch_size)
 
-    def forward(self, features: Mapping[str, torch.Tensor]) -> torch.Tensor:
-        pooled: list[torch.Tensor] = []
+    def forward_aligned(self, features: Mapping[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+        """按 ``self.layers`` 顺序返回已池化并双线性对齐到最浅层尺寸的逐层特征。"""
+        pooled: list[tuple[str, torch.Tensor]] = []
         pad = self.patch_size // 2
         for name in self.layers:
             if name not in features:
@@ -172,17 +173,21 @@ class PatchAggregator(nn.Module):
                     padding=pad,
                     count_include_pad=True,
                 )
-            pooled.append(feat)
+            pooled.append((name, feat))
         # 对齐到所选层中最高空间分辨率（即最浅层尺寸）
-        ref_h = max(item.shape[-2] for item in pooled)
-        ref_w = max(item.shape[-1] for item in pooled)
-        aligned = [
-            item
-            if item.shape[-2:] == (ref_h, ref_w)
-            else F.interpolate(item, size=(ref_h, ref_w), mode="bilinear", align_corners=False)
-            for item in pooled
-        ]
-        return torch.cat(aligned, dim=1)
+        ref_h = max(item.shape[-2] for _, item in pooled)
+        ref_w = max(item.shape[-1] for _, item in pooled)
+        return {
+            name: (
+                item
+                if item.shape[-2:] == (ref_h, ref_w)
+                else F.interpolate(item, size=(ref_h, ref_w), mode="bilinear", align_corners=False)
+            )
+            for name, item in pooled
+        }
+
+    def forward(self, features: Mapping[str, torch.Tensor]) -> torch.Tensor:
+        return torch.cat(list(self.forward_aligned(features).values()), dim=1)
 
 
 class FeatureAdapter(nn.Module):
@@ -225,6 +230,21 @@ class Discriminator(nn.Module):
         return self.fc2(x)
 
 
+def sample_derangement(batch_size: int, device: torch.device) -> torch.Tensor:
+    """采样满足 ``perm[i] != i`` 的批内随机错排索引（双射，保证每张图都配对到同批其他图）。"""
+    if batch_size < 2:
+        raise ValueError(f"跨尺度错配需要 batch_size >= 2，收到 {batch_size}")
+    if batch_size == 2:
+        return torch.tensor([1, 0], device=device, dtype=torch.long)
+    identity = torch.arange(batch_size, device=device)
+    for _ in range(32):
+        perm = torch.randperm(batch_size, device=device)
+        if bool((perm != identity).all()):
+            return perm
+    shift = int(torch.randint(1, batch_size, (1,)).item())
+    return (identity + shift) % batch_size
+
+
 class SimpleNet(nn.Module):
     """SimpleNet 完整模型：冻结预训练骨干 + 可训练 Adapter 与 Discriminator。"""
 
@@ -240,6 +260,7 @@ class SimpleNet(nn.Module):
         discriminator_norm: str = "batchnorm",
         noise_std: float = 0.015,
         mix_noise: int = 1,
+        csm_enabled: bool = False,
     ) -> None:
         super().__init__()
         spec, layer_tuple = _check_backbone_and_layers(backbone.backbone_name, layers)
@@ -247,6 +268,8 @@ class SimpleNet(nn.Module):
             raise ValueError(f"noise_std 必须为正数，收到 {noise_std!r}")
         if mix_noise <= 0:
             raise ValueError(f"mix_noise 必须是正整数，收到 {mix_noise!r}")
+        if csm_enabled and len(layer_tuple) != 2:
+            raise ValueError(f"跨尺度错配需要恰好 2 个尺度层，收到 {list(layer_tuple)}")
 
         in_dim = sum(spec.channels[name] for name in layer_tuple)
         out_dim = in_dim if adapter_dim is None else int(adapter_dim)
@@ -263,6 +286,10 @@ class SimpleNet(nn.Module):
         self.discriminator_norm = self.discriminator.norm_type
         self.noise_std = float(noise_std)
         self.mix_noise = int(mix_noise)
+        self.csm_enabled = bool(csm_enabled)
+        self._deep_layer = (
+            max(layer_tuple, key=lambda name: LAYERS.index(name)) if len(layer_tuple) == 2 else None
+        )
 
         # 构造后再次确保骨干处于 eval 且不参与梯度。
         self.backbone.requires_grad_(False)
@@ -274,11 +301,22 @@ class SimpleNet(nn.Module):
         self.backbone.eval()
         return self
 
+    def extract_aligned_features(self, images: torch.Tensor) -> dict[str, torch.Tensor]:
+        """提取冻结骨干的逐层邻域聚合与对齐特征，每个张量形状为 ``[B, C_l, H_ref, W_ref]``。"""
+        with torch.no_grad():
+            raw = self.backbone(images)
+            return self.aggregator.forward_aligned(raw)
+
     def extract_features(self, images: torch.Tensor) -> torch.Tensor:
         """提取冻结骨干的局部邻域聚合特征 ``[B, D_in, H_ref, W_ref]``。"""
         with torch.no_grad():
             raw = self.backbone(images)
             return self.aggregator(raw)
+
+    @staticmethod
+    def _flatten_patches(tensor: torch.Tensor) -> torch.Tensor:
+        batch, channels, height, width = tensor.shape
+        return tensor.permute(0, 2, 3, 1).reshape(batch * height * width, channels)
 
     def _sample_noise(self, features: torch.Tensor) -> torch.Tensor:
         if self.mix_noise == 1:
@@ -306,6 +344,32 @@ class SimpleNet(nn.Module):
         logits = self.discriminator(combined)
         true_logits, fake_logits = logits.chunk(2, dim=0)
         return true_logits, fake_logits
+
+    def forward_train_csm(
+        self, images: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """跨尺度错配训练前向：返回 ``(true_logits, fake_logits, cross_logits)``，形状均为 ``[N, 1]``。"""
+        if any(module.training for module in self.backbone.modules()):
+            raise RuntimeError("BackboneExtractor 在训练前向中意外处于 train 模式")
+        if self._deep_layer is None or len(self.layers) != 2:
+            raise ValueError(f"跨尺度错配需要恰好 2 个尺度层，当前为 {list(self.layers)}")
+        aligned = self.extract_aligned_features(images)
+        perm = sample_derangement(images.shape[0], images.device)
+        normal_agg = torch.cat([aligned[name] for name in self.layers], dim=1)
+        cross_agg = torch.cat(
+            [
+                aligned[name][perm] if name == self._deep_layer else aligned[name]
+                for name in self.layers
+            ],
+            dim=1,
+        )
+        true_feats = self.adapter(self._flatten_patches(normal_agg))
+        fake_feats = true_feats + self._sample_noise(true_feats)
+        cross_feats = self.adapter(self._flatten_patches(cross_agg))
+        combined = torch.cat([true_feats, fake_feats, cross_feats], dim=0)
+        logits = self.discriminator(combined)
+        true_logits, fake_logits, cross_logits = logits.chunk(3, dim=0)
+        return true_logits, fake_logits, cross_logits
 
     @torch.inference_mode()
     def predict_patch_scores(self, images: torch.Tensor) -> torch.Tensor:
@@ -336,6 +400,7 @@ def build_simplenet(
     discriminator_norm: str = "batchnorm",
     noise_std: float = 0.015,
     mix_noise: int = 1,
+    csm_enabled: bool = False,
     backbone: BackboneExtractor | None = None,
 ) -> SimpleNet:
     extractor = backbone if backbone is not None else BackboneExtractor.pretrained(backbone_name)
@@ -349,6 +414,7 @@ def build_simplenet(
         discriminator_norm=discriminator_norm,
         noise_std=noise_std,
         mix_noise=mix_noise,
+        csm_enabled=csm_enabled,
     )
 
 

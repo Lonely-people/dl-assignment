@@ -38,7 +38,7 @@ def _build_data_root(tmp_path: Path, n_train: int = 5) -> Path:
     return root
 
 
-def _config_file(tmp_path: Path, epochs: int = 1) -> tuple:
+def _config_file(tmp_path: Path, epochs: int = 1, csm_lambda: float = 0.0) -> tuple:
     raw = yaml.safe_load((Path(__file__).parents[1] / "configs" / "simplenet.yaml").read_text())
     raw["data"]["image_size"] = [32, 32]
     raw["model"].update(
@@ -49,9 +49,11 @@ def _config_file(tmp_path: Path, epochs: int = 1) -> tuple:
         }
     )
     raw["train"].update({"epochs": epochs, "batch_size": 2, "num_workers": 0, "amp": False})
+    if csm_lambda > 0.0:
+        raw["train"]["csm_lambda"] = csm_lambda
     raw["eval"]["batch_size"] = 2
-    raw["experiment"]["name"] = "simplenet_test"
-    path = tmp_path / f"cfg_{epochs}.yaml"
+    raw["experiment"]["name"] = "simplenet_csm_test" if csm_lambda > 0.0 else "simplenet_test"
+    path = tmp_path / f"cfg_{epochs}_{csm_lambda}.yaml"
     path.write_text(yaml.safe_dump(raw))
     return load_config(str(path)), path
 
@@ -71,6 +73,7 @@ def _random_backbone(monkeypatch: pytest.MonkeyPatch):
             discriminator_hidden_dim=model_cfg["discriminator_hidden_dim"],
             noise_std=model_cfg["noise_std"],
             mix_noise=model_cfg["mix_noise"],
+            csm_enabled=config.csm_lambda > 0.0,
             backbone=BackboneExtractor.random_for_test(model_cfg["backbone"]),
         )
 
@@ -161,3 +164,54 @@ def test_evaluate_category_end_to_end_and_rejects_random_backbone(tmp_path: Path
     assert len(saved_npy) == 2
     assert np.load(saved_npy[0]).shape == (24, 40) or np.load(saved_npy[1]).shape == (24, 40)
     assert np.load(saved_npy[0]).dtype == np.float32
+
+
+def test_csm_train_resume_and_evaluate_end_to_end(tmp_path: Path) -> None:
+    root = _build_data_root(tmp_path, n_train=4)
+    config, cfg_path = _config_file(tmp_path, epochs=2, csm_lambda=0.25)
+    run_dir = tmp_path / "runs" / "simplenet_csm_test" / CATEGORY
+
+    result = train_category(config, root, CATEGORY, run_dir, device="cpu")
+    assert result.epochs_completed == 2
+    assert "cross_loss" in result.final_losses
+
+    csv_header = (run_dir / "train.csv").read_text().splitlines()[0]
+    assert "cross_loss" in csv_header.split(",")
+    summary = json.loads((run_dir / "train_summary.json").read_text())
+    assert summary["csm_lambda"] == pytest.approx(0.25)
+
+    # 验证 resume 校验在 csm_lambda 改变时拒绝恢复，同配置可正常继续
+    ckpt_path = run_dir / "checkpoints" / "last.pt"
+    ckpt = torch.load(ckpt_path, weights_only=False)
+    ckpt["epoch"] = 1
+    ckpt["completed"] = False
+    ckpt["history"] = ckpt["history"][:1]
+    ckpt["steps"] = 2
+    ckpt["optimizer_updates"] = 2
+    torch.save(ckpt, ckpt_path)
+
+    mismatch = load_config(str(cfg_path), ["train.csm_lambda=0.5"])
+    with pytest.raises(TrainingError, match="哈希"):
+        train_category(mismatch, root, CATEGORY, run_dir, device="cpu", resume_from=ckpt_path, existing_run=True)
+
+    resumed = train_category(
+        config, root, CATEGORY, run_dir, device="cpu", resume_from=ckpt_path, existing_run=True
+    )
+    assert resumed.epochs_completed == 2
+
+    ckpt = torch.load(ckpt_path, weights_only=False)
+    ckpt["backbone"]["source"] = "torchvision/resnet18/ResNet18_Weights.IMAGENET1K_V1"
+    torch.save(ckpt, ckpt_path)
+
+    metrics = evaluate_category(
+        config,
+        root,
+        CATEGORY,
+        ckpt_path,
+        run_dir,
+        device="cpu",
+        backbone=BackboneExtractor.random_for_test("resnet18"),
+    )
+    assert metrics["csm_lambda"] == pytest.approx(0.25)
+    assert 0.0 <= metrics["image_auroc"] <= 1.0
+    assert 0.0 <= metrics["pixel_auroc"] <= 1.0

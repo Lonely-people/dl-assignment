@@ -14,6 +14,7 @@ from simplenet.model import (
     SimpleNet,
     build_simplenet,
     count_trainable_parameters,
+    sample_derangement,
 )
 
 INPUT_HW = (320, 320)
@@ -158,3 +159,60 @@ def test_predict_patch_scores_is_deterministic() -> None:
     assert s1.shape == (2, 1, 8, 8)
     assert s1.dtype == torch.float32
     assert torch.equal(s1, s2)
+
+
+def test_sample_derangement_has_no_fixed_points_and_is_bijection() -> None:
+    torch.manual_seed(0)
+    for batch_size in (2, 3, 16):
+        perm = sample_derangement(batch_size, torch.device("cpu"))
+        assert perm.shape == (batch_size,)
+        assert perm.dtype == torch.long
+        assert bool((perm != torch.arange(batch_size)).all())
+        assert sorted(perm.tolist()) == list(range(batch_size))
+
+    with pytest.raises(ValueError, match="batch_size >= 2"):
+        sample_derangement(1, torch.device("cpu"))
+
+
+def test_csm_forward_matches_exact_cross_scale_concat_and_updates_params() -> None:
+    backbone = BackboneExtractor.random_for_test("resnet18")
+    model = build_simplenet(
+        backbone_name="resnet18",
+        layers=("layer2", "layer3"),
+        discriminator_hidden_dim=64,
+        discriminator_norm="layernorm",
+        csm_enabled=True,
+        backbone=backbone,
+    )
+    x = torch.randn(2, 3, 64, 64, generator=torch.Generator().manual_seed(7))
+
+    # 在 eval 模式下，B=2 时错排固定为 [1, 0]，可直接对照 G([F_i^2, U(F_{1-i}^3)])
+    model.eval()
+    with torch.no_grad():
+        true_logits, fake_logits, cross_logits = model.forward_train_csm(x)
+        aligned = model.extract_aligned_features(x)
+        expected_cross = torch.cat([aligned["layer2"], aligned["layer3"][[1, 0]]], dim=1)
+        expected_feats = model.adapter(model._flatten_patches(expected_cross))
+        expected_cross_logits = model.discriminator(expected_feats)
+        assert torch.allclose(cross_logits, expected_cross_logits, atol=1e-6)
+        assert true_logits.shape == fake_logits.shape == cross_logits.shape == (2 * 8 * 8, 1)
+
+    # 纯跨尺度错配分支反向传播只更新 Adapter 与 Discriminator，骨干保持完全冻结
+    bn_before = {k: v.clone() for k, v in model.backbone.trunk.named_buffers()}
+    bb_params_before = {k: v.clone() for k, v in model.backbone.trunk.named_parameters()}
+    adapter_before = {k: v.detach().clone() for k, v in model.adapter.named_parameters()}
+    disc_before = {k: v.detach().clone() for k, v in model.discriminator.named_parameters()}
+    optimizer = torch.optim.AdamW(
+        [*model.adapter.parameters(), *model.discriminator.parameters()], lr=1e-2
+    )
+    model.train()
+    t_l, f_l, c_l = model.forward_train_csm(x)
+    loss, _ = simplenet_loss(t_l, f_l, cross_logits=c_l, csm_lambda=1.0)
+    optimizer.zero_grad(set_to_none=True)
+    loss.backward()
+    optimizer.step()
+
+    assert any(not torch.equal(p, adapter_before[k]) for k, p in model.adapter.named_parameters())
+    assert any(not torch.equal(p, disc_before[k]) for k, p in model.discriminator.named_parameters())
+    assert all(torch.equal(v, bn_before[k]) for k, v in model.backbone.trunk.named_buffers())
+    assert all(torch.equal(v, bb_params_before[k]) for k, v in model.backbone.trunk.named_parameters())
