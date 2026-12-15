@@ -1,3 +1,28 @@
+## Memory-Augmented SimpleNet 与检测定位解耦实现与离线/正常图验证（2026-12-15，`feat/simplenet-memory`）
+
+- 状态：DONE（仅完成代码实现、配置、离线单测、课程评分自检、`bottle/train/good` CUDA 记忆库校准验证、1-epoch CUDA 冒烟及 `experiment_plan.json` 生成）；正式 `lock`、15 类 `train`、真实测试集 `evaluate` 与 `ablation` 均 **`NOT_RUN`**（需先经学生确认且不得覆盖已锁定的 `simplenet_base` 主结果）。
+- 基准分支：从 `feat/simplenet`（`d810053`，`simplenet_base` 基准）新建分支 `feat/simplenet-memory`。
+- 新增与修改文件：
+  - 核心模块：[simplenet/memory.py](simplenet/memory.py)、[simplenet/model.py](simplenet/model.py)、[simplenet/__init__.py](simplenet/__init__.py)（实现 `MemoryBank`、`CalibrationStats`、L2 归一化分块最近邻距离 `compute_memory_distance`、同源图像排除 `exclude_image_index`、确定性 `greedy_coreset_sample` / `uniform_random_sample`、分位数校准与融合、单次骨干前向双输出 `predict_features_and_patch_scores`）。
+  - 配置与门禁：[simplenet/config.py](simplenet/config.py)、[simplenet/locking.py](simplenet/locking.py)、[simplenet/evaluator.py](simplenet/evaluator.py)（新增严格校验的 `eval.memory`、`ablation[].memory` 与可选 `baseline` 复用段，保持 `configs/simplenet.yaml` 原有 `training_config_sha256`、`eval_rule` 及 `ablation_config_sha256` 完全不变；评测端支持解耦 `image_score = max(Restore(A_S))` 与融合 `A_pixel = Restore(alpha * A_S_cal + (1-alpha) * A_M_cal)`，并写出 `memory_calibration.json` 与 `metrics.json["memory"]`）。
+  - 实验配置与脚本：[configs/simplenet_memory.yaml](configs/simplenet_memory.yaml)、[configs/simplenet_memory_reuse.yaml](configs/simplenet_memory_reuse.yaml)、[scripts/simplenet_run_all.py](scripts/simplenet_run_all.py)、[scripts/simplenet_evaluate.py](scripts/simplenet_evaluate.py)、[scripts/simplenet_summarize.py](scripts/simplenet_summarize.py)（预登记 6 项零重训消融：`simplenet_only`、`memory_only`、`coupled_fusion`、`uncalibrated_fusion`、`memory_size_1024`、`random_sampling`；汇总支持 `ablation_groups` 子集均值对比与 `--baseline-runs-dir` 复用）。
+  - 单元测试：[tests/test_simplenet_memory.py](tests/test_simplenet_memory.py)、[tests/test_simplenet_config.py](tests/test_simplenet_config.py)、[tests/test_simplenet_model.py](tests/test_simplenet_model.py)。
+  - 文档：[docs/EXPERIMENT_PLAN.md](docs/EXPERIMENT_PLAN.md)、[PROGRESS.md](PROGRESS.md)。
+- 实际命令与实测结果（真实运行，exit 0；全程未读取真实测试集或缺陷标注）：
+  - `uv run --locked --no-sync python -m pytest tests/test_simplenet_*.py -v` → **35 passed in 15.94s**
+  - `uv run --locked --no-sync python check_metrics.py` → **Ran 8 tests in 0.022s, OK**
+  - `uv run --locked --no-sync python -m pytest -q` → **223 passed in 46.04s**
+  - `bottle/train/good` CUDA 记忆库构建与同源排除分位数校准验证（复用 `runs/simplenet_pilot_bottle/bottle/checkpoints/last.pt`，209 张正常训练图）：
+    - `bank_shape=(4096, 1536)`（`sampling=coreset`），耗时 **22.579 秒**；
+    - `q50_s = -0.685740`，`q99_s = -0.006190`（`scale_s = 0.679551`）；
+    - `q50_m = 0.045353`，`q99_m = 0.091917`（`scale_m = 0.046566`，印证双分支原始量纲相差约 14.6 倍）；
+    - CUDA 峰值显存：`max_memory_allocated = 606,481,920` bytes（约 578.4 MiB），`max_memory_reserved = 897,581,056` bytes（约 856.0 MiB）。
+  - `uv run --locked --no-sync python -m scripts.simplenet_train --config configs/simplenet_memory.yaml --data-root dataset1 --category bottle --experiment-id simplenet_memory_smoke_bottle --smoke --device cuda` → 1 epoch（13 步，0 次跳过，耗时 `3.2s`），`loss=1.256931`（`true=0.4702, fake=0.7867`），标记 `SMOKE_ONLY`。
+  - `uv run --locked --no-sync python -m scripts.simplenet_run_all --stage plan --config configs/simplenet_memory.yaml --data-root dataset1 --experiment-id simplenet_memory` → 已写出 `runs/simplenet_memory/experiment_plan.json`（`status: AWAITING_STUDENT_CONFIRMATION`）。
+- 依赖变更：无（沿用 `pyproject.toml` 与 `uv.lock`，未改动 `metrics.py`）。
+
+---
+
 ## SimpleNet 384×384 分辨率对照完整实验（2026-12-07，`feat/simplenet`）
 
 - 状态：DONE（`simplenet_res384` 独立实验的计划锁定、15 类正式训练、checkpoint 清单冻结、15 类子进程课程指标评测、`gaussian_smoothing` 推理消融及汇总均已完成，`lock_check_error: null`）。本实验仅作输入分辨率对照，不覆盖已锁定的 `simplenet_base`（320×320）主结果。

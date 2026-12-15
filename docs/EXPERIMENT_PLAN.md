@@ -1,5 +1,32 @@
 # 实验计划与锁定记录
 
+## Memory-Augmented SimpleNet 与检测定位解耦实验计划（`feat/simplenet-memory` 分支，状态：AWAITING_STUDENT_CONFIRMATION）
+
+- **基准分支与实验 ID**：从 `feat/simplenet`（`d810053`，`simplenet_base` 基准）新建分支 `feat/simplenet-memory`；提供独立全流程配置 [configs/simplenet_memory.yaml](../configs/simplenet_memory.yaml)（`experiment.name: simplenet_memory`）与零重训复用配置 [configs/simplenet_memory_reuse.yaml](../configs/simplenet_memory_reuse.yaml)（`experiment.name: simplenet_memory_reuse`，通过 `--baseline-runs-dir` 复用已封存 `simplenet_base` 15 类 checkpoint）。
+- **核心设计（均不改动训练目标，保持 `training_config_sha256: 6a0bfdb9cfa3d57a025a77e4c55194030f512ee00c456640e852c11d1c2a9127` 与 `simplenet_base` 一致）**：
+  - **共享特征提取**：冻结 `wide_resnet50_2`（`IMAGENET1K_V1`）提取 `layer2 + layer3` 并经 `PatchAggregator`（`3×3` 邻域均值池化与双线性对齐）得到局部特征 $F_p \in \mathbb{R}^{1536}$。
+  - **双分支异常评分**：
+    - SimpleNet 分支：$A_S(p) = -D(G(F_p))$。
+    - 记忆库分支：仅从当前类别 `train/good` 构建 L2 归一化记忆库 $\mathcal{M}$（`memory_size=4096`，候选池上限 `40960` 经 `proj_dim=128` 贪心 k-center coreset 采样），计算最近邻平方距离 $A_M(p) = \min_{m \in \mathcal{M}} \|\hat{F}_p - \hat{m}\|_2^2$。
+  - **同源排除分位数校准**：仅在 `train/good` 上计算各自分支的 $(Q_{50}, Q_{99})$，并在记忆库检索时强制排除来自同一训练图像的特征（`exclude_same_source: true`），再做 $\widetilde{A} = (A - Q_{50}) / (Q_{99} - Q_{50} + 10^{-6})$。
+  - **检测与定位解耦**：图像级检测分数保留 SimpleNet 独立输出 $s_{image} = \max(\operatorname{Restore}(A_S))$；像素级定位图融合双分支校准分数 $A_{pixel} = \operatorname{Restore}(0.5\widetilde{A}_S + 0.5\widetilde{A}_M)$。
+- **预登记消融矩阵（复用同一锁定 checkpoint，覆盖预选 3 类 `bottle`、`carpet`、`screw`，零重训）**：
+
+  | 消融 ID | 变更变量（相对主方法 `simplenet_memory`） | 检验假设 |
+  |---|---|---|
+  | `simplenet_only` | `fusion_alpha=1.0, calibration=none, decouple_image_score=true` | 同 checkpoint 下的纯 SimpleNet 基线参考 |
+  | `memory_only` | `fusion_alpha=0.0, decouple_image_score=false` | 同骨干特征下纯记忆库分支的检测与定位能力 |
+  | `coupled_fusion` | `decouple_image_score=false` | 检验“检测与定位解耦”相对融合图取 max 的影响 |
+  | `uncalibrated_fusion` | `calibration=none` | 检验 $(Q_{50}, Q_{99})$ 分位数校准对双分支量纲对齐的作用 |
+  | `memory_size_1024` | `memory_size=1024` | 记忆库容量（1024 vs 4096）对定位与速度的影响 |
+  | `random_sampling` | `sampling=random` | 贪心 coreset 采样 vs 均匀随机采样的差异 |
+
+- **预计资源与运行状态**：
+  - 已生成 `runs/simplenet_memory/experiment_plan.json`（`status: AWAITING_STUDENT_CONFIRMATION`），尚未执行 `lock` / 正式 `train` / 真实测试集 `evaluate` / `ablation`。
+  - 资源估算：若复用已挂载的 `simplenet_base` 15 类 checkpoint，训练耗时 0；若独立全量训练（15 类 × 40 epochs，320×320，CUDA），参考 `simplenet_base` 约需 **39 分钟**。15 类记忆库构建与校准按 `bottle/train/good` 实测（209 张图耗时 22.58 s，峰值显存 allocated **578 MiB** / reserved **856 MiB**）估算总计约 **6–7 分钟**，子进程 `metrics.py` 约 **9 分钟**；配置已设 `save_raw_maps: false` 以避免 `/home`（当前可用约 5.8 GiB）超出 6.0 GiB 磁盘空间。
+
+---
+
 ## SimpleNet 正式实验与锁定记录（`feat/simplenet` 分支，状态：COMPLETED）
 
 - **实验 ID**：`simplenet_base`（配置文件 `configs/simplenet.yaml`，存储目录 `/media/nyans/OS/dl-assignment-runs/simplenet_base`，共占 **11 GiB**，保留原始 float32 `.npy` 异常图 `raw_maps_retained: true`）。
