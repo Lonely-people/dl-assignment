@@ -780,3 +780,10 @@
 ## P8 — 精简模板版报告负结果
 
 - DONE。按要求从本地完整版 Word 与 PDF 移除 Adapter LayerNorm、流形边界合成两项，更新引言、第 4.6 节和表 6。bash /tmp/sndrop/run.sh 调用 uv run --locked --no-sync python /tmp/sndrop/edit.py、LibreOffice、pdftotext、pdftoppm。核对表 6 仅两项对照，目录与分页一致。实验记录、依赖与演示稿未改。
+
+## P8 — 按更新版报告清理实验（2026-12-15）
+
+- DONE。以 pdftotext -layout 核对第 4 章，保留报告涉及的方法、补充实验及其开发记录。
+- git bundle create / verify 后用 git branch -D 删除 feat/simplenet-layernorm、feat/simplenet-manifold。tar 备份轻量记录后用 rm -r 清理 runs 下 Adapter LN、LayerNorm、Manifold 的正式产物、相关 smoke 和日志，以及 /var/tmp/dl-assignment-runs/simplenet_adapter_ln。
+- du -sB1 统计两处分別移除 15,632,683,008 和 7,879,286,784 字节。df -B1 确认 /home 使用率从 98% 降至 77%，根分区从 85% 降至 74%。git branch 确认余下 9 个分支。
+- 本机 .git/cleanup-20261215/ 保留 branches.bundle 和 records.tar.gz，不含权重和原始异常图。未改数据、依赖或模型，未重跑实验。
