@@ -1,29 +1,58 @@
 # 实验计划与锁定记录
 
-## Memory-Augmented SimpleNet 与检测定位解耦实验计划（`feat/simplenet-memory` 分支，状态：AWAITING_STUDENT_CONFIRMATION）
+## Memory-Augmented SimpleNet 与检测定位解耦实验（`feat/simplenet-memory` 分支，状态：COMPLETED）
 
-- **基准分支与实验 ID**：从 `feat/simplenet`（`d810053`，`simplenet_base` 基准）新建分支 `feat/simplenet-memory`；提供独立全流程配置 [configs/simplenet_memory.yaml](../configs/simplenet_memory.yaml)（`experiment.name: simplenet_memory`）与零重训复用配置 [configs/simplenet_memory_reuse.yaml](../configs/simplenet_memory_reuse.yaml)（`experiment.name: simplenet_memory_reuse`，通过 `--baseline-runs-dir` 复用已封存 `simplenet_base` 15 类 checkpoint）。
-- **核心设计（均不改动训练目标，保持 `training_config_sha256: 6a0bfdb9cfa3d57a025a77e4c55194030f512ee00c456640e852c11d1c2a9127` 与 `simplenet_base` 一致）**：
+- **实验 ID**：`simplenet_memory`（配置文件 [configs/simplenet_memory.yaml](../configs/simplenet_memory.yaml)，存储目录 `runs/simplenet_memory`，总占 **3.4 GiB**，`raw_maps_retained: false`）。另保留可选复用配置 [configs/simplenet_memory_reuse.yaml](../configs/simplenet_memory_reuse.yaml)。
+- **锁定与执行状态**：经学生确认后依次完成 `lock --confirm-plan` → `train`（15 类 CUDA）→ `seal-checkpoints` → `evaluate`（前 4 类随 `run_all` 完成、服务端重启后由 `simplenet_evaluate` 续跑完成其余 11 类，均在同一锁定清单下完成）→ `ablation`（6 项 × 3 类）→ `simplenet_summarize`；`lock_check_error: null`，锁定后未改动任何 `.py` 源码、配置文件或 `metrics.py`。
+- **核心设计（`training_config_sha256: 6a0bfdb9cfa3d57a025a77e4c55194030f512ee00c456640e852c11d1c2a9127` 与 `simplenet_base` 一致）**：
   - **共享特征提取**：冻结 `wide_resnet50_2`（`IMAGENET1K_V1`）提取 `layer2 + layer3` 并经 `PatchAggregator`（`3×3` 邻域均值池化与双线性对齐）得到局部特征 $F_p \in \mathbb{R}^{1536}$。
-  - **双分支异常评分**：
-    - SimpleNet 分支：$A_S(p) = -D(G(F_p))$。
-    - 记忆库分支：仅从当前类别 `train/good` 构建 L2 归一化记忆库 $\mathcal{M}$（`memory_size=4096`，候选池上限 `40960` 经 `proj_dim=128` 贪心 k-center coreset 采样），计算最近邻平方距离 $A_M(p) = \min_{m \in \mathcal{M}} \|\hat{F}_p - \hat{m}\|_2^2$。
+  - **双分支异常评分**：SimpleNet 分支 $A_S(p) = -D(G(F_p))$；记忆库分支仅从当前类别 `train/good` 构建 L2 归一化记忆库 $\mathcal{M}$（`memory_size=4096`，候选池上限 `40960` 经 `proj_dim=128` 贪心 k-center coreset 采样），计算 $A_M(p) = \min_{m \in \mathcal{M}} \|\hat{F}_p - \hat{m}\|_2^2$。
   - **同源排除分位数校准**：仅在 `train/good` 上计算各自分支的 $(Q_{50}, Q_{99})$，并在记忆库检索时强制排除来自同一训练图像的特征（`exclude_same_source: true`），再做 $\widetilde{A} = (A - Q_{50}) / (Q_{99} - Q_{50} + 10^{-6})$。
   - **检测与定位解耦**：图像级检测分数保留 SimpleNet 独立输出 $s_{image} = \max(\operatorname{Restore}(A_S))$；像素级定位图融合双分支校准分数 $A_{pixel} = \operatorname{Restore}(0.5\widetilde{A}_S + 0.5\widetilde{A}_M)$。
-- **预登记消融矩阵（复用同一锁定 checkpoint，覆盖预选 3 类 `bottle`、`carpet`、`screw`，零重训）**：
+- **训练与评测实测资源统计（15 类，CUDA）**：
+  - 训练：`n_train=3,629`，总步数 **8,840**，AMP 跳过步数 **0**，可训练参数 **3,936,256**，各类训练计时之和 **2,756.38 秒**（wall-clock 47m3s）；峰值显存 `max_memory_allocated` **1,270,109,184 bytes（约 1.18 GiB）**，`max_memory_reserved` **1,551,892,480 bytes（约 1.45 GiB）**。
+  - 评测（1,725 张测试图）：记忆库构建与校准合计 **317.57 秒**、测试推理 **96.05 秒**、子进程课程指标 **702.45 秒**；评测峰值显存 `max_memory_allocated` **744,107,008 bytes（约 709.6 MiB）**，`max_memory_reserved` **899,678,208 bytes（约 858.0 MiB）**。
 
-  | 消融 ID | 变更变量（相对主方法 `simplenet_memory`） | 检验假设 |
-  |---|---|---|
-  | `simplenet_only` | `fusion_alpha=1.0, calibration=none, decouple_image_score=true` | 同 checkpoint 下的纯 SimpleNet 基线参考 |
-  | `memory_only` | `fusion_alpha=0.0, decouple_image_score=false` | 同骨干特征下纯记忆库分支的检测与定位能力 |
-  | `coupled_fusion` | `decouple_image_score=false` | 检验“检测与定位解耦”相对融合图取 max 的影响 |
-  | `uncalibrated_fusion` | `calibration=none` | 检验 $(Q_{50}, Q_{99})$ 分位数校准对双分支量纲对齐的作用 |
-  | `memory_size_1024` | `memory_size=1024` | 记忆库容量（1024 vs 4096）对定位与速度的影响 |
-  | `random_sampling` | `sampling=random` | 贪心 coreset 采样 vs 均匀随机采样的差异 |
+### Memory-Augmented SimpleNet 主实验结果表（真实产物，6 位小数；对比 `simplenet_base`）
 
-- **预计资源与运行状态**：
-  - 已生成 `runs/simplenet_memory/experiment_plan.json`（`status: AWAITING_STUDENT_CONFIRMATION`），尚未执行 `lock` / 正式 `train` / 真实测试集 `evaluate` / `ablation`。
-  - 资源估算：若复用已挂载的 `simplenet_base` 15 类 checkpoint，训练耗时 0；若独立全量训练（15 类 × 40 epochs，320×320，CUDA），参考 `simplenet_base` 约需 **39 分钟**。15 类记忆库构建与校准按 `bottle/train/good` 实测（209 张图耗时 22.58 s，峰值显存 allocated **578 MiB** / reserved **856 MiB**）估算总计约 **6–7 分钟**，子进程 `metrics.py` 约 **9 分钟**；配置已设 `save_raw_maps: false` 以避免 `/home`（当前可用约 5.8 GiB）超出 6.0 GiB 磁盘空间。
+| 类别 | 训练图 | 正常测试 | 异常测试 | Image AUROC | Pixel AUROC | ΔPixel vs Base |
+|---|---:|---:|---:|---:|---:|---:|
+| carpet | 280 | 28 | 89 | 0.991172 | 0.984599 | +0.005782 |
+| grid | 264 | 21 | 57 | 0.996658 | 0.987767 | +0.005033 |
+| leather | 245 | 32 | 92 | 1.000000 | 0.992467 | +0.002268 |
+| tile | 230 | 33 | 84 | 1.000000 | 0.955786 | +0.013385 |
+| wood | 247 | 19 | 60 | 0.989474 | 0.948566 | +0.009371 |
+| bottle | 209 | 20 | 63 | 0.999206 | 0.985947 | +0.005885 |
+| cable | 224 | 58 | 92 | 0.984258 | 0.983562 | +0.009192 |
+| capsule | 219 | 23 | 109 | 0.969685 | 0.989895 | +0.001909 |
+| hazelnut | 391 | 40 | 70 | 1.000000 | 0.986841 | +0.004702 |
+| metal_nut | 220 | 22 | 93 | 0.998534 | 0.991376 | +0.001647 |
+| pill | 267 | 26 | 141 | 0.959356 | 0.986066 | +0.006337 |
+| screw | 320 | 41 | 119 | 0.903669 | 0.983205 | +0.001908 |
+| toothbrush | 60 | 12 | 30 | 0.861111 | 0.988000 | +0.018571 |
+| transistor | 213 | 60 | 40 | 0.998750 | 0.962013 | +0.006426 |
+| zipper | 240 | 32 | 119 | 0.993172 | 0.984976 | +0.002244 |
+| **宏平均 (15)** | 3629 | 467 | 1258 | **0.976336** | **0.980738** | **+0.006311** |
+
+- 15 类全类别的 Pixel AUROC 均高于 `simplenet_base`（宏平均 `0.9744 → 0.9807`，**+0.63 pp**），同时解耦评分使 Image AUROC 严格保持 `0.976336`（`0.9763`）。
+
+### 消融实验结果（复用同一锁定 checkpoint，预选 3 类 `carpet`、`bottle`、`screw`，相对同类别主方法变化量）
+
+| 消融 ID | 变更变量 | carpet (Img / Pix) | bottle (Img / Pix) | screw (Img / Pix) | 3 类均值 (Img / Pix) | ΔImage / ΔPixel |
+|---|---|---|---|---|---|---|
+| 主方法（参考） | — | 0.9912 / 0.9846 | 0.9992 / 0.9859 | 0.9037 / 0.9832 | 0.9647 / 0.9846 | +0.0000 / +0.0000 |
+| `simplenet_only` | `alpha=1.0, cal=none` | 0.9912 / 0.9788 | 0.9992 / 0.9801 | 0.9037 / 0.9813 | 0.9647 / 0.9801 | +0.0000 / -0.0045 |
+| `memory_only` | `alpha=0.0, decouple=false` | 0.9815 / 0.9904 | 1.0000 / 0.9884 | 0.8416 / 0.9460 | 0.9410 / 0.9749 | -0.0236 / -0.0097 |
+| `coupled_fusion` | `decouple=false` | 0.9952 / 0.9846 | 1.0000 / 0.9859 | 0.9276 / 0.9832 | 0.9743 / 0.9846 | +0.0096 / +0.0000 |
+| `uncalibrated_fusion` | `calibration=none` | 0.9912 / 0.9797 | 0.9992 / 0.9810 | 0.9037 / 0.9822 | 0.9647 / 0.9810 | +0.0000 / -0.0036 |
+| `memory_size_1024` | `memory_size=1024` | 0.9912 / 0.9844 | 0.9992 / 0.9857 | 0.9037 / 0.9817 | 0.9647 / 0.9839 | +0.0000 / -0.0006 |
+| `random_sampling` | `sampling=random` | 0.9912 / 0.9840 | 0.9992 / 0.9850 | 0.9037 / 0.9831 | 0.9647 / 0.9841 | +0.0000 / -0.0005 |
+
+- 如实结论：
+  1. **双分支互补性**：混合方案（3 类 Pixel 均值 `0.9846`）显著高于 `simplenet_only`（`0.9801`，`-0.0045`）与 `memory_only`（`0.9749`，`-0.0097`）；`memory_only` 在 `carpet`/`bottle` 定位突出，但在存在旋转与细小结构变化的 `screw` 上明显回落（Image `-0.0621`、Pixel `-0.0372`），而双分支融合在 `screw` 上仍高于纯 SimpleNet。
+  2. **分位数校准必要性**：取消校准（`uncalibrated_fusion`）后，由于 15 类中 `scale_s`（`0.4587–0.7032`）比 `scale_m`（`0.0348–0.1129`）大 **6–17 倍**，融合图被 SimpleNet 分支主导，3 类 Pixel 均值下降 `-0.0036`。
+  3. **记忆库容量与采样**：`memory_size=1024`（`-0.0006`）与 `random_sampling`（`-0.0005`）均略低于 `4096 + coreset` 主方案。
+  4. **解耦 vs 耦合的客观发现**：`coupled_fusion` 在像素级指标上与主方法完全一致（`0.9846`），而在 `carpet`/`bottle`/`screw` 子集上意外使 Image AUROC 高出 `+0.0096`（`screw` 从 `0.9037` 升至 `0.9276`）；按实验锁定规则不据此修改已锁定主方法，该结果表明分位数校准后的融合图本身也具备改善部分类别图像检测的能力，而解耦方案在保证 Image AUROC 零回退风险（对比 `memory_only` 的 `-0.0236`）与定位增益之间取得了稳健折中。
 
 ---
 

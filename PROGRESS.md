@@ -1,3 +1,38 @@
+## Memory-Augmented SimpleNet 正式 15 类训练、全量评测与 6 项消融（2026-12-15，`feat/simplenet-memory`）
+
+- 状态：DONE（`simplenet_memory` 的配置锁定、15 类正式训练、checkpoint 清单冻结、15 类全量课程指标评测、6 项零重训消融及汇总均已完成，`lock_check_error: null`）。
+- 存储位置：`runs/simplenet_memory`（占 **3.4 GiB**，`raw_maps_retained: false`）。
+- 执行命令（真实运行，exit 0）：
+  ```bash
+  uv run --locked --no-sync python -m scripts.simplenet_run_all --stage lock --config configs/simplenet_memory.yaml --data-root dataset1 --experiment-id simplenet_memory --confirm-plan
+  uv run --locked --no-sync python -u -m scripts.simplenet_run_all --stage train --config configs/simplenet_memory.yaml --data-root dataset1 --experiment-id simplenet_memory --device cuda
+  uv run --locked --no-sync python -m scripts.simplenet_run_all --stage seal-checkpoints --config configs/simplenet_memory.yaml --data-root dataset1 --experiment-id simplenet_memory
+  uv run --locked --no-sync python -u -m scripts.simplenet_run_all --stage evaluate --config configs/simplenet_memory.yaml --data-root dataset1 --experiment-id simplenet_memory --device cuda
+  # 注：evaluate 在完成 carpet、grid、leather、tile 后因服务端重启中断，随后在同一锁定清单下用 simplenet_evaluate 续跑完成其余 11 类（wood..zipper）：
+  for cat in wood bottle cable capsule hazelnut metal_nut pill screw toothbrush transistor zipper; do
+    uv run --locked --no-sync python -u -m scripts.simplenet_evaluate --config configs/simplenet_memory.yaml --data-root dataset1 --category "$cat" --experiment-id simplenet_memory --device cuda
+  done
+  uv run --locked --no-sync python -u -m scripts.simplenet_run_all --stage ablation --config configs/simplenet_memory.yaml --data-root dataset1 --experiment-id simplenet_memory --device cuda
+  uv run --locked --no-sync python -m scripts.simplenet_summarize --experiment-id simplenet_memory
+  ```
+- 训练与评测实测统计（15 类，各 40 epochs，320×320，CUDA）：
+  - `n_train=3,629`；总优化步数 **8,840**，AMP 跳过步数 **0**，可训练参数 **3,936,256**，各类训练耗时之和 **2,756.38 秒**（wall-clock 47m3s）；训练峰值显存 `max_memory_allocated` **1,270,109,184 bytes（约 1.18 GiB）**，`max_memory_reserved` **1,551,892,480 bytes（约 1.45 GiB）**。
+  - 全量评测（`n_test_good=467`、`n_test_anomaly=1,258`，合计 1,725 张）：记忆库构建与校准耗时 **317.57 秒**，推理耗时 **96.05 秒**，子进程课程指标耗时 **702.45 秒**；评测峰值显存 `max_memory_allocated` **744,107,008 bytes（约 709.6 MiB）**，`max_memory_reserved` **899,678,208 bytes（约 858.0 MiB）**。
+- 15 类等权宏平均（先平均后舍入）：
+  - **Image AUROC = 0.976336（0.9763）**，**Pixel AUROC = 0.980738（0.9807）**。
+  - 对比 `simplenet_base`（Image `0.976336` / Pixel `0.974427`）：Image AUROC 精确保持不变（解耦机制生效），Pixel AUROC 提升 **+0.006311（+0.63 pp）**，且全部 15 个类别的 Pixel AUROC 均有提升（如 `toothbrush` `+0.0186`、`tile` `+0.0134`、`wood` `+0.0094`、`cable` `+0.0092`）。
+- 6 项消融子集均值（`carpet`、`bottle`、`screw`，主方法子集均值 Image `0.9647` / Pixel `0.9846`）：
+  - `simplenet_only`: Image `0.9647`（`+0.0000`），Pixel `0.9801`（`-0.0045`）；
+  - `memory_only`: Image `0.9410`（`-0.0236`），Pixel `0.9749`（`-0.0097`）；
+  - `coupled_fusion`: Image `0.9743`（`+0.0096`），Pixel `0.9846`（`+0.0000`）；
+  - `uncalibrated_fusion`: Image `0.9647`（`+0.0000`），Pixel `0.9810`（`-0.0036`）；
+  - `memory_size_1024`: Image `0.9647`（`+0.0000`），Pixel `0.9839`（`-0.0006`）；
+  - `random_sampling`: Image `0.9647`（`+0.0000`），Pixel `0.9841`（`-0.0005`）。
+- 汇总产物：`runs/simplenet_memory/results.md`、`runs/simplenet_memory/results.csv`、`runs/simplenet_memory/summary.json`（逐类明细见 `docs/EXPERIMENT_PLAN.md`）。
+- 代码与依赖变更：无（锁定后未改动任何 `.py` 源码、配置文件、`metrics.py` 或依赖）。
+
+---
+
 ## Memory-Augmented SimpleNet 与检测定位解耦实现与离线/正常图验证（2026-12-15，`feat/simplenet-memory`）
 
 - 状态：DONE（仅完成代码实现、配置、离线单测、课程评分自检、`bottle/train/good` CUDA 记忆库校准验证、1-epoch CUDA 冒烟及 `experiment_plan.json` 生成）；正式 `lock`、15 类 `train`、真实测试集 `evaluate` 与 `ablation` 均 **`NOT_RUN`**（需先经学生确认且不得覆盖已锁定的 `simplenet_base` 主结果）。
