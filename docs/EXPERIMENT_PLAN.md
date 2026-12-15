@@ -1,5 +1,25 @@
 # 实验计划与锁定记录
 
+## 双分支空间一致性与峰值-区域联合评分实验计划（`feat/simplenet-consistent-scoring` 分支，状态：PLANNED / NOT_RUN）
+
+- **实验 ID**：`simplenet_consistent_scoring_reuse`（零重训复用配置 [configs/simplenet_consistent_scoring_reuse.yaml](../configs/simplenet_consistent_scoring_reuse.yaml)，复用已封存 `runs/simplenet_memory` 15 类 checkpoint，不修改 `runs/simplenet_memory`；另提供独立完整配置 [configs/simplenet_consistent_scoring.yaml](../configs/simplenet_consistent_scoring.yaml)）。
+- **基准与哈希**：与 `simplenet_memory` / `simplenet_base` 共享同一训练配置哈希 `training_config_sha256: 6a0bfdb9cfa3d57a025a77e4c55194030f512ee00c456640e852c11d1c2a9127`。
+- **方法定义（仅修改推理期双分支聚合与图像级评分，训练期不变）**：
+  - 复用 `train/good` 排除同源检索的分位数校准，得到两个校准后异常图 $S(p)$ 与 $M(p)$（`40×40` 特征网格）。
+  - 平均响应图 $F(p) = \frac{S(p)+M(p)}{2}$ 与空间一致性响应图 $C(p) = \min(S(p), M(p))$。
+  - 局部峰值分数 $s_{\text{peak}} = \max_p C(p)$，区域异常分数 $s_{\text{region}} = \frac{1}{K}\sum_{p\in\text{TopK}(F)} F(p)$（`320×320` 对应 `40×40` 网格最高 1%，即 $K=16$）。
+  - 联合图像异常分数 $s_{\text{image}} = 0.5\,s_{\text{peak}} + 0.5\,s_{\text{region}}$（预先固定的等权系数，待正式评测检验）；像素级定位图维持 $\operatorname{Restore}(F)$。
+- **预登记 6 项零重训消融（预选 3 类 `bottle`、`carpet`、`screw`）**：
+  1. `simplenet_memory_baseline`：恢复 `simplenet_memory` 解耦图像评分 $\max(\operatorname{Restore}(A_S))$。
+  2. `fused_max_only`：改用平均融合图最大值 $\max(\operatorname{Restore}(F))$。
+  3. `consistency_peak_only`：`peak_weight=1.0`，仅用 $s_{\text{peak}} = \max_p C(p)$。
+  4. `region_topk_only`：`peak_weight=0.0`，仅用 $s_{\text{region}}$。
+  5. `uncalibrated_consistent`：`calibration=none`，去掉 $Q_{50}/Q_{99}$ 分位数校准。
+  6. `consistency_pixel_map`：`pixel_fusion=consistency`，像素图改用 $\operatorname{Restore}(C)$。
+- **正式执行状态**：`NOT_RUN`（待学生审阅计划并确认后，在独立 `--experiment-id simplenet_consistent_scoring_reuse` 下依次执行 `plan` → `lock --confirm-plan` → `evaluate` → `ablation` → `simplenet_summarize`）。
+
+---
+
 ## Memory-Augmented SimpleNet 与检测定位解耦实验（`feat/simplenet-memory` 分支，状态：COMPLETED）
 
 - **实验 ID**：`simplenet_memory`（配置文件 [configs/simplenet_memory.yaml](../configs/simplenet_memory.yaml)，存储目录 `runs/simplenet_memory`，总占 **3.4 GiB**，`raw_maps_retained: false`）。另保留可选复用配置 [configs/simplenet_memory_reuse.yaml](../configs/simplenet_memory_reuse.yaml)。

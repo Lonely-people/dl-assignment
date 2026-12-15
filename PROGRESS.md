@@ -1,3 +1,23 @@
+## 双分支空间一致性与峰值-区域联合评分实现与离线/正常图验证（2026-12-16，`feat/simplenet-consistent-scoring`）
+
+- 状态：DONE（完成核心实现、双配置、单测/fixture 集成测试、课程评分自检及 `bottle/train/good` 40×40 `K=16` 正常图验证）；正式 `lock --confirm-plan`、15 类 `evaluate`、`ablation` 与 `simplenet_summarize` 均 **`NOT_RUN`**（待学生确认计划后执行；且不覆盖已锁定的 `simplenet_memory` 主结果）。
+- 基准分支：从 `feat/simplenet-memory`（`1785970`）新建分支 `feat/simplenet-consistent-scoring`（worktree `/home/nyans/Desktop/dl-assignment-consistent-scoring`）。
+- 变更内容：
+  - 核心评分模块：[simplenet/memory.py](simplenet/memory.py)、[simplenet/__init__.py](simplenet/__init__.py)（新增 `calibrate_dual_branch_maps`、`compute_dual_branch_maps`、`resolve_region_topk`、`compute_peak_region_scores`：复用 `train/good` 分位数校准得到 $S, M$，计算平均响应图 $F(p)=\frac{S(p)+M(p)}{2}$ 与空间一致性响应图 $C(p)=\min(S(p), M(p))$，并在特征网格上计算 $s_{\text{peak}}=\max_p C(p)$、$s_{\text{region}}=\frac{1}{K}\sum_{p\in\text{TopK}(F)} F(p)$ 与联合分数 $s_{\text{image}}=0.5 s_{\text{peak}}+0.5 s_{\text{region}}$；`320×320` 对应 `40×40` 网格、1% 即 `K=16`）。
+  - 配置与评测：[simplenet/config.py](simplenet/config.py)、[simplenet/evaluator.py](simplenet/evaluator.py)（在 `eval.memory` 中新增可选字段 `image_score_mode`、`peak_weight`、`region_topk_ratio`、`region_topk`、`pixel_fusion`，保持原有 `configs/simplenet_memory.yaml` 的训练哈希与消融哈希完全不变，并拒绝 `image_score_mode='consistent_peak_region'` 与 `decouple_image_score=true` 的冲突配置）。
+  - 实验配置：[configs/simplenet_consistent_scoring.yaml](configs/simplenet_consistent_scoring.yaml)、[configs/simplenet_consistent_scoring_reuse.yaml](configs/simplenet_consistent_scoring_reuse.yaml)（后者直接复用已封存 `runs/simplenet_memory` 15 类 checkpoint，无需重训 40 epochs；预登记 6 项零重训消融：`simplenet_memory_baseline`、`fused_max_only`、`consistency_peak_only`、`region_topk_only`、`uncalibrated_consistent`、`consistency_pixel_map`）。
+  - 单元测试：[tests/test_simplenet_config.py](tests/test_simplenet_config.py)、[tests/test_simplenet_memory.py](tests/test_simplenet_memory.py)。
+- 实际命令与实测结果（真实运行，exit 0；全程未读取真实测试集或缺陷标注）：
+  - `/home/nyans/Desktop/dl-assignment/.venv/bin/python -m pytest -q` → **226 passed in 53.81s**
+  - `/home/nyans/Desktop/dl-assignment/.venv/bin/python check_metrics.py` → **Ran 8 tests in 0.026s, OK**
+  - `bottle/train/good` CPU 正常图与 `runs/simplenet_memory/bottle/checkpoints/last.pt` 40×40 网格验证（209 张正常训练图构建记忆库并校验前 2 张正常图）：
+    - `grid=(2, 1, 40, 40)`、`k=16`、`build_sec=107.68`（CPU）；
+    - `q50_s=-0.685546, q99_s=-0.006703, q50_m=0.045461, q99_m=0.091973`；
+    - `s_peak=[1.778829, 0.999172]`、`s_region=[1.045873, 0.879074]`、`s_img=[1.412351, 0.939123]`（数值均有限，且严格满足 `0.5 * s_peak + 0.5 * s_region`）。
+- 依赖变更：无（沿用 `pyproject.toml` 与 `uv.lock`，未改动 `metrics.py`）。
+
+---
+
 ## Memory-Augmented SimpleNet 正式 15 类训练、全量评测与 6 项消融（2026-12-15，`feat/simplenet-memory`）
 
 - 状态：DONE（`simplenet_memory` 的配置锁定、15 类正式训练、checkpoint 清单冻结、15 类全量课程指标评测、6 项零重训消融及汇总均已完成，`lock_check_error: null`）。
