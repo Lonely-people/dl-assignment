@@ -1,3 +1,8 @@
+## P8 — 按三部分重写课程报告（2026-12-16）
+
+- DONE。bash /tmp/go17 调用临时脚本 /tmp/rewrite.py、LibreOffice、pdftotext 和 /usr/bin/pdftoppm，生成并检查 docs/report/更新版/工业异常检测课程报告_三方法重写版.docx 与同名 PDF（本地 18 页）。重写方法、消融、案例及复现说明，披露早期隔离问题。
+- 复核 STFPM、CSM、记忆库和联合评分逐类指标与同组消融权重记录。联合评分相对原记忆库图像级 10 类提高、4 类持平、1 类下降。外置基线目录不可用，早期 SimpleNet 对照沿用归档报告，待学生复核。无新增依赖或训练。
+
 ## P8 — 补充实验版课程报告（2026-12-16）
 
 - DONE。执行 bash /tmp/go16，使用临时脚本 /tmp/edit16.py 从 metrics.json 重算均值与差值，核对同组权重哈希及 A1 与原实验的两组结果。使用系统 LibreOffice、pdftotext 和 /usr/bin/pdftoppm 检查目录与分页（内置渲染器与本机 glibc 不兼容）。
