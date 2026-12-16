@@ -1,3 +1,8 @@
+## P8 — 聚焦记忆库与一致性评分（2026-12-17）
+
+- DONE。对照实验分支 memory.py、model.py 与 evaluator.py，补充检索、校准、共同峰值与区域均值的推导及手算示例。移出无关训练变体和 VisA 对照，保留主线不利结果和全部磁盘实验记录。
+- tectonic -C formulas.tex、tectonic -C slices.tex、/usr/bin/pdftoppm 与 bash /tmp/go21 输出 docs/report/更新版/工业异常检测课程报告_记忆库详解版.docx、同名 PDF 与公式 TeX。核对 19 页、目录和 13 组公式。未更改依赖、未重训，待学生复核。
+
 ## P8 — TeX 公式排版（2026-12-17）
 
 - DONE。用 Tectonic 0.17.0 编译 formulas.tex 和逐式排版的 slices.tex，经 /usr/bin/pdftoppm -png -r 720 输出，bash /tmp/go20 使用 /tmp/report20.py、LibreOffice 和 Poppler 生成并检查报告。
