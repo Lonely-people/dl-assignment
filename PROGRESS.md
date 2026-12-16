@@ -1,3 +1,8 @@
+## P8 — 架构图核校（2026-12-17）
+
+- DONE。核对 stfpm/losses.py、anomaly_map.py、feat/simplenet 与一致性评分分支的 model.py、memory.py、evaluator.py 和评分记录。纠正图 2 的加噪分支位置，明确图 1 的特征归一化顺序、图 3 的分支输入和两种评分路径。
+- bash /tmp/go22 执行 /tmp/diagram22.py 与 LibreOffice，输出 docs/report/更新版/工业异常检测课程报告_架构核校版.docx 和同名 PDF。压缩包成员比对仅三张图变化，pdftotext -layout 后 cmp 通过，保持 19 页。静态检查，无模型重跑或依赖变动。
+
 ## P8 — 聚焦记忆库与一致性评分（2026-12-17）
 
 - DONE。对照实验分支 memory.py、model.py 与 evaluator.py，补充检索、校准、共同峰值与区域均值的推导及手算示例。移出无关训练变体和 VisA 对照，保留主线不利结果和全部磁盘实验记录。
