@@ -827,3 +827,8 @@
 - DONE。以架构核校版另存 docs/report/更新版/工业异常检测课程报告_参考文献补充版.docx，沿用报告仅在本地保存的做法。
 - 执行 bash /tmp/dlrefs17/go（临时编辑脚本与 render_docx.py，因内置 LibreOffice 缺少兼容的 glibc，改用 /usr/bin/soffice），以 pdftotext 和 python-docx 核对。共 19 页，参考文献位于正文第 16 页。
 - 13 条来源均有引文，含 12 个外部链接。23 个嵌入对象的媒体内容不变，11 张表仅增加 AdamW 引文。未改依赖、配置或实验结果。
+
+## P8 — 最终版逐页讲稿（2026-12-17）
+- DONE。新增本地 docs/report/更新版/工业异常检测课程汇报_最终版讲稿.md，沿用报告本地留存方式，更新 docs/AI_USAGE.md。
+- 用 unzip -p 和 grep 对照最终版 PPTX 与 DOCX，核对评分公式、主结果、消融范围和电缆案例。grep -c '^## ' 检查得到 15 段。排练目标 4 分 40 秒，实际朗读未计时。
+- 未修改实验、依赖或原稿。下一步为现场语速排练。
