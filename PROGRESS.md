@@ -1,3 +1,8 @@
+## P8 — 参照完整版排版并补图（2026-12-17）
+
+- DONE。bash /tmp/go18 调用 /tmp/report18.py、LibreOffice、pdftotext 和 /usr/bin/pdftoppm，输出 docs/report/更新版/工业异常检测课程报告_三方法图表版.docx 与同名 PDF。共 19 页，检查目录、9 张图和 11 张结果表的编号与分页。
+- 新增三幅流程图、尺度消融和逐类评分变化图、四方案对照表。使用既有实验记录，早期 SimpleNet 数据沿用归档报告。未重训、未更改依赖，待学生复核。
+
 ## P8 — 按三部分重写课程报告（2026-12-16）
 
 - DONE。bash /tmp/go17 调用临时脚本 /tmp/rewrite.py、LibreOffice、pdftotext 和 /usr/bin/pdftoppm，生成并检查 docs/report/更新版/工业异常检测课程报告_三方法重写版.docx 与同名 PDF（本地 18 页）。重写方法、消融、案例及复现说明，披露早期隔离问题。
