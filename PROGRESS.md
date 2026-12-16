@@ -1,3 +1,8 @@
+## P8 — TeX 公式排版（2026-12-17）
+
+- DONE。用 Tectonic 0.17.0 编译 formulas.tex 和逐式排版的 slices.tex，经 /usr/bin/pdftoppm -png -r 720 输出，bash /tmp/go20 使用 /tmp/report20.py、LibreOffice 和 Poppler 生成并检查报告。
+- docs/report/更新版/ 下保留工业异常检测课程报告_TeX公式版.docx、同名 PDF 和工业异常检测课程报告_公式.tex。检查 11 组嵌入式公式、19 页和 29 条目录项。公式在 Word 中为高清图片，编辑使用 TeX 源文件。未改变训练及评测结果或项目依赖。
+
 ## P8 — 按参考报告重排内容（2026-12-17）
 
 - DONE。用 pdftotext -layout 比对参考版，bash /tmp/go19 调用 /tmp/report19.py、LibreOffice 与 Poppler，生成 docs/report/更新版/工业异常检测课程报告_综合排版稿.docx 与同名 PDF。保留本地旧版。
