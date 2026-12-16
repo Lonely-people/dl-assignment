@@ -1,3 +1,8 @@
+## P8 — 按参考报告重排内容（2026-12-17）
+
+- DONE。用 pdftotext -layout 比对参考版，bash /tmp/go19 调用 /tmp/report19.py、LibreOffice 与 Poppler，生成 docs/report/更新版/工业异常检测课程报告_综合排版稿.docx 与同名 PDF。保留本地旧版。
+- 19 页，采用五章结构。核对目录与正文页码、9 幅图和 11 张编号表，合并主结果，单列补充实验。无重训或依赖变动，早期 SimpleNet 数据仍来自归档报告，待学生复核。
+
 ## P8 — 参照完整版排版并补图（2026-12-17）
 
 - DONE。bash /tmp/go18 调用 /tmp/report18.py、LibreOffice、pdftotext 和 /usr/bin/pdftoppm，输出 docs/report/更新版/工业异常检测课程报告_三方法图表版.docx 与同名 PDF。共 19 页，检查目录、9 张图和 11 张结果表的编号与分页。
