@@ -822,3 +822,8 @@
 - git bundle create / verify 后用 git branch -D 删除 feat/simplenet-layernorm、feat/simplenet-manifold。tar 备份轻量记录后用 rm -r 清理 runs 下 Adapter LN、LayerNorm、Manifold 的正式产物、相关 smoke 和日志，以及 /var/tmp/dl-assignment-runs/simplenet_adapter_ln。
 - du -sB1 统计两处分別移除 15,632,683,008 和 7,879,286,784 字节。df -B1 确认 /home 使用率从 98% 降至 77%，根分区从 85% 降至 74%。git branch 确认余下 9 个分支。
 - 本机 .git/cleanup-20261215/ 保留 branches.bundle 和 records.tar.gz，不含权重和原始异常图。未改数据、依赖或模型，未重跑实验。
+
+## P8 — 报告参考文献补充（2026-12-17）
+- DONE。以架构核校版另存 docs/report/更新版/工业异常检测课程报告_参考文献补充版.docx，沿用报告仅在本地保存的做法。
+- 执行 bash /tmp/dlrefs17/go（临时编辑脚本与 render_docx.py，因内置 LibreOffice 缺少兼容的 glibc，改用 /usr/bin/soffice），以 pdftotext 和 python-docx 核对。共 19 页，参考文献位于正文第 16 页。
+- 13 条来源均有引文，含 12 个外部链接。23 个嵌入对象的媒体内容不变，11 张表仅增加 AdamW 引文。未改依赖、配置或实验结果。
